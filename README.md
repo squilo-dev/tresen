@@ -1,0 +1,133 @@
+# Tresen
+
+A small menu bar tool for macOS 27. It hides menu bar icons behind macOS's own `«` and shows volume, brightness and power events in the notch.
+
+![Volume, brightness and power in the notch](docs/notch.gif)
+
+[Deutsch](README.de.md) · *Tresen* is German for bar counter.
+
+## Features
+
+- **Hide menu bar icons.** Everything left of the Tresen divider goes behind macOS's `«`. Click `«` and the icons appear right in the menu bar. After 10 seconds without the mouse in the menu bar they are hidden again.
+- **Notch displays.** Volume, brightness, power connected or disconnected, battery full, battery low and Low Power Mode briefly open the notch, with a symbol on the left and a bar or short text on the right. Tresen replaces macOS's own volume and brightness banner.
+- **Icon spacing.** Like Apple (16 pt), medium or tight, for the icons of other apps.
+- Launch at login, English and German (follows the system language).
+- No network access, no analytics. About 1,200 lines of Swift, built without Xcode.
+
+## Requirements
+
+- macOS 27 or later. Tested on 27.2.1.
+- A Mac with Apple silicon. Tresen is made for MacBooks with a notch. Without a notch it uses the middle of the screen as the limit; that is untested.
+
+## Install
+
+### Download
+
+1. Download `Tresen-x.y.z.zip` from [Releases](https://github.com/squilo-dev/tresen/releases/latest) and unzip it.
+2. Move `Tresen.app` to your Applications folder.
+3. Open it. The first time, macOS blocks it, because Tresen is not notarized (that needs a paid Apple developer account). Open System Settings → Privacy & Security, scroll down to the message about Tresen and click **Open Anyway**.
+   If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Tresen.app` in Terminal and open it again.
+4. Tresen shows a short guide and then asks for Accessibility access. That is only needed for volume and brightness (see [Permissions](#permissions-and-privacy)).
+
+### Build from source
+
+```sh
+xcode-select --install        # once, if the Command Line Tools are missing
+git clone https://github.com/squilo-dev/tresen.git
+cd tresen
+./build.sh install            # builds and copies to ~/Applications/Tresen.app
+open ~/Applications/Tresen.app
+```
+
+A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signature, so macOS asks for Accessibility again after each rebuild.
+
+## Usage
+
+- **Show hidden icons:** click `«`.
+- **Arrange icons:** while everything is shown, hold ⌘ and drag icons to the left (hidden) or right (visible) of the divider. New icons appear far left, so they start out hidden.
+- **Menu:** click the divider. It has: hide icons now, auto-hide delay (5 seconds to never), icon spacing, notch displays (each can be turned off, plus a preview), launch at login, how it works, and quit.
+- **Volume and brightness keys:** ⌥ + key opens System Settings as usual. ⌥⇧ + key changes in fine steps (1/64).
+
+## Notch displays
+
+![All notch displays](docs/notch-displays.png)
+
+- Volume and mute, brightness: a bar that glides to the new value, also while you hold the key. Mute fades it out. At 0% or 100% it bounces gently past its end.
+- Power connected (green bolt and charge) or disconnected (battery and charge).
+- Battery full: “Charged”.
+- Battery low: on battery, when the charge drops below 20% and 10%, in red.
+- Low Power Mode on or off.
+
+A new event waits until the current one is done. Volume and brightness replace whatever is showing right away. With Reduce Motion turned on (System Settings → Accessibility → Display), nothing is animated.
+
+Volume changes go through CoreAudio in 1/16 steps, like macOS. Brightness of the built-in display goes through DisplayServices, a private framework. Output devices without volume control and external displays stay with macOS.
+
+## Permissions and privacy
+
+- **Accessibility:** macOS 27 shows its own volume and brightness banner at the top right. So that it doesn't appear next to the notch display, Tresen catches the volume and brightness keys with an event tap and sets the values itself. The tap listens only to system-defined events (the media keys), not to normal typing. Without Accessibility, everything else works, and volume and brightness show macOS's banner. You can allow it later from the menu (Notch Displays).
+- **Nothing leaves your Mac.** Tresen has no network code and collects nothing. Settings are stored in `~/Library/Preferences/local.tresen.plist`.
+- **Icon spacing** is a global setting for all apps. Tresen only changes it when you pick a spacing in the menu.
+
+## How it works
+
+On macOS 27, `MenuBarAgent` manages the menu bar. Icons that don't fit right of the notch go behind its `«` (“Show hidden menu bar items”). Tresen uses that with a single icon of its own, a placeholder right next to the visible icons:
+
+- **Hidden:** the placeholder is a little wider than the free space up to the notch. It no longer fits, so macOS puts it, and every icon left of it, behind `«`. The `«` then sits right next to the visible icons.
+- **Click on `«`:** macOS opens its row, and the placeholder shows up in it. Tresen notices and shrinks to a thin divider. Now the hidden icons have room and slide into the menu bar.
+- **Auto-hide:** after the set time without the mouse in the menu bar (and with no menu open), Tresen widens again.
+
+The old trick of blowing the divider up to 10,000 pt no longer works on macOS 27: macOS then puts only that one icon in the overflow and leaves the rest visible.
+
+**Spacing:** Apps read the global values `NSStatusItemSpacing` and `NSStatusItemSelectionPadding` (ByHost) when they start, and an icon is as wide as its image plus that value. Like Apple removes both values (AppKit then uses 16), medium sets 8 and tight sets 3. An app picks up a change when it restarts, so logging out and back in is easiest. Apple's own icons (Wi-Fi, Bluetooth, battery, Control Center, clock) are laid out by MenuBarAgent with a fixed 16 pt gap that no setting changes.
+
+## Settings
+
+Besides the menu, a few values can be set with `defaults write local.tresen …`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `autoHideSeconds` | 10 | Seconds until icons are hidden again, 0 = never (also in the menu) |
+| `overflowMargin` | 12 | How many points the placeholder is wider than the free space. If it still fits, Tresen adds 20 pt steps on its own. |
+| `debug` | false | Writes every state change to `~/Library/Logs/Tresen.log` |
+
+## Scripting
+
+Tresen listens to the distributed notification `local.tresen.command`. The object is `show`, `hide`, `login` (turn on launch at login), `log` or `notch-demo` (all notch displays one after another). From Terminal:
+
+```sh
+echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
+```
+
+## Uninstall
+
+1. Click the divider and turn off **Launch at Login**, then quit Tresen.
+2. If you changed the icon spacing, pick **Like Apple** first, or run
+   `defaults -currentHost delete -g NSStatusItemSpacing; defaults -currentHost delete -g NSStatusItemSelectionPadding`.
+3. Delete `Tresen.app` and run `defaults delete local.tresen`.
+4. Remove Tresen under System Settings → Privacy & Security → Accessibility, or run `tccutil reset Accessibility local.tresen`.
+
+## Limitations
+
+- Tested only on a MacBook Air with a notch, built-in display, macOS 27.2.1. External displays are untested.
+- When you click `«`, macOS's reveal animation is visible for a moment before the icons sit in the menu bar.
+- If not all hidden icons fit right of the notch, the rest stays behind `«`.
+- No “always hidden” section and no search.
+- Brightness uses a private framework, which a macOS update could break.
+- Not notarized (see [Install](#install)).
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `Sources/main.swift` | Hiding logic, menu, spacing |
+| `Sources/NotchHUD.swift` | Notch window, springs and drawing |
+| `Sources/SystemEvents.swift` | Media keys, volume, brightness, power and battery events |
+| `Sources/Text.swift` | German and English texts |
+| `icon/make_icon.swift` | Draws the app icon (command in `build.sh`) |
+| `tools/docs/main.swift` | Renders the images in `docs/` from the app's own drawing code |
+
+Comments in the code are in German.
+
+## License
+
+[MIT](LICENSE). Tresen is not affiliated with Apple.

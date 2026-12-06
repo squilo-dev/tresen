@@ -1,0 +1,131 @@
+# Tresen
+
+Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons hinter dem `«` von macOS und zeigt Lautstärke, Helligkeit und Strom in der Notch.
+
+![Lautstärke, Helligkeit und Strom in der Notch](docs/notch.gif)
+
+[English](README.md)
+
+## Was Tresen kann
+
+- **Menüleisten-Icons verstecken.** Alles links vom Tresen-Strich liegt hinter dem `«` von macOS. Ein Klick auf `«` holt die Icons direkt in die Leiste. Nach 10 Sekunden ohne Maus in der Menüleiste sind sie wieder versteckt.
+- **Notch-Anzeigen.** Bei Lautstärke, Helligkeit, Strom an oder ab, vollem oder niedrigem Akku und Stromsparmodus geht die Notch kurz auf: links ein Symbol, rechts ein Balken oder ein kurzer Text. Apples eigenes Banner für Lautstärke und Helligkeit ersetzt Tresen.
+- **Abstand der Icons.** Wie Apple (16 pt), mittel oder eng, für die Icons anderer Apps.
+- Start beim Anmelden, Deutsch und Englisch (folgt der Systemsprache).
+- Kein Netzwerkzugriff, keine Statistik. Rund 1.200 Zeilen Swift, ohne Xcode gebaut.
+
+## Voraussetzungen
+
+- macOS 27 oder neuer, getestet auf 27.2.1.
+- Ein Mac mit Apple-Chip. Gemacht für MacBooks mit Notch. Ohne Notch nimmt Tresen die Bildschirmmitte als Grenze; das ist nicht getestet.
+
+## Installieren
+
+### Herunterladen
+
+1. `Tresen-x.y.z.zip` unter [Releases](https://github.com/squilo-dev/tresen/releases/latest) laden und entpacken.
+2. `Tresen.app` in den Programme-Ordner ziehen.
+3. Öffnen. Beim ersten Mal blockiert macOS die App, weil sie nicht notarisiert ist (dafür bräuchte es ein bezahltes Apple-Entwicklerkonto). Unter Systemeinstellungen → Datenschutz & Sicherheit nach unten scrollen und bei der Meldung zu Tresen auf **Dennoch öffnen** klicken.
+   Meldet macOS, die App sei beschädigt: im Terminal `xattr -dr com.apple.quarantine /Applications/Tresen.app` ausführen und erneut öffnen.
+4. Tresen zeigt eine kurze Anleitung und fragt dann nach den Bedienungshilfen. Die braucht es nur für Lautstärke und Helligkeit (siehe [Rechte](#rechte-und-datenschutz)).
+
+### Selbst bauen
+
+```sh
+xcode-select --install        # einmal, falls die Command Line Tools fehlen
+git clone https://github.com/squilo-dev/tresen.git
+cd tresen
+./build.sh install            # baut und kopiert nach ~/Applications/Tresen.app
+open ~/Applications/Tresen.app
+```
+
+Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt eine neue Ad-hoc-Signatur, deshalb fragt macOS nach jedem Neubau wieder nach den Bedienungshilfen.
+
+## Bedienung
+
+- **Versteckte Icons zeigen:** auf `«` klicken.
+- **Sortieren:** solange alles gezeigt wird, mit gedrückter ⌘-Taste Icons links (versteckt) oder rechts (sichtbar) vom Strich ablegen. Neue Icons landen ganz links, sind also erst einmal versteckt.
+- **Menü:** Klick auf den Strich. Darin: Icons jetzt verstecken, Zeit fürs automatische Verstecken (5 Sekunden bis nie), Abstand der Icons, Notch-Anzeigen (einzeln abschaltbar, mit Vorschau), Start beim Anmelden, Anleitung und Beenden.
+- **Lautstärke- und Helligkeitstasten:** ⌥ + Taste öffnet wie gewohnt die Systemeinstellungen, ⌥⇧ + Taste macht feine Schritte (1/64).
+
+## Notch-Anzeigen
+
+![Alle Notch-Anzeigen](docs/notch-displays.de.png)
+
+- Lautstärke und Stumm, Helligkeit: ein Balken, der zum neuen Wert gleitet, auch beim Halten der Taste. Stumm blendet ihn ab. Bei 0 % oder 100 % federt er sanft über sein Ende hinaus.
+- Netzteil angeschlossen (grüner Blitz und Akkustand) oder getrennt (Akku und Akkustand).
+- Akku voll: „Geladen“.
+- Akku niedrig: ohne Netzteil beim Unterschreiten von 20 % und 10 %, rot.
+- Stromsparmodus an oder aus.
+
+Ein neues Ereignis wartet, bis das laufende fertig ist. Lautstärke und Helligkeit verdrängen alles andere sofort. Mit „Bewegung reduzieren“ (Systemeinstellungen → Bedienungshilfen → Anzeige) gibt es keine Animation.
+
+Die Lautstärke stellt Tresen über CoreAudio in Sechzehntelschritten ein wie macOS, die Helligkeit des eingebauten Bildschirms über DisplayServices, eine private Schnittstelle. Ausgabegeräte ohne regelbare Lautstärke und externe Bildschirme bleiben bei macOS.
+
+## Rechte und Datenschutz
+
+- **Bedienungshilfen:** macOS 27 zeigt für Lautstärke und Helligkeit ein eigenes Banner oben rechts. Damit es nicht zusätzlich zur Notch erscheint, fängt Tresen die Lautstärke- und Helligkeitstasten mit einem Event Tap ab und stellt die Werte selbst ein. Der Tap hört nur auf systemdefinierte Ereignisse (die Medientasten), nicht auf normales Tippen. Ohne die Erlaubnis funktioniert alles andere, bei Lautstärke und Helligkeit kommt dann Apples Banner. Erlauben lässt es sich später im Menü (Notch-Anzeigen).
+- **Nichts verlässt den Mac.** Tresen hat keinen Netzwerk-Code und sammelt nichts. Die Einstellungen liegen in `~/Library/Preferences/local.tresen.plist`.
+- **Abstand der Icons** ist eine globale Einstellung für alle Apps. Tresen ändert sie nur, wenn im Menü ein Abstand gewählt wird.
+
+## Wie es funktioniert
+
+Unter macOS 27 verwaltet `MenuBarAgent` die Menüleiste. Icons, die rechts neben der Notch keinen Platz finden, legt es hinter sein `«` („Ausgeblendete Menüleistenobjekte einblenden“). Tresen nutzt das mit einem einzigen eigenen Icon, einem Platzhalter direkt neben den sichtbaren Icons:
+
+- **Versteckt:** Der Platzhalter ist einen Tick breiter als der freie Platz bis zur Notch. Er passt nicht mehr hin, also legt macOS ihn und alle Icons links davon hinter `«`. Das `«` steht damit direkt neben den sichtbaren Icons.
+- **Klick auf `«`:** macOS klappt seine Reihe auf, der Platzhalter taucht darin auf. Tresen merkt das und schrumpft auf einen schmalen Strich. Dann haben die versteckten Icons Platz und gleiten rechts in die Leiste.
+- **Automatisch verstecken:** Nach der eingestellten Zeit ohne Maus in der Menüleiste (und ohne offenes Menü) wird der Platzhalter wieder breit.
+
+Der alte Trick, den Trenner auf 10.000 pt aufzublasen, geht unter macOS 27 nicht mehr: macOS legt dann nur dieses eine Icon in den Überlauf, der Rest bleibt sichtbar.
+
+**Abstand:** Apps lesen die globalen Werte `NSStatusItemSpacing` und `NSStatusItemSelectionPadding` (ByHost) beim Start. Ein Icon ist so breit wie sein Bild plus dieser Wert. „Wie Apple“ entfernt beide Werte (AppKit nimmt dann 16), „Mittel“ setzt 8, „Eng“ 3. Eine App übernimmt die Änderung bei ihrem nächsten Start, am einfachsten also ab- und wieder anmelden. Apples eigene Symbole (WLAN, Bluetooth, Akku, Kontrollzentrum, Uhr) setzt MenuBarAgent mit fest eingebauten 16 pt Abstand, daran ändert keine Einstellung etwas.
+
+## Stellschrauben
+
+Neben dem Menü lassen sich ein paar Werte mit `defaults write local.tresen …` setzen:
+
+| Schlüssel | Standard | Bedeutung |
+| --- | --- | --- |
+| `autoHideSeconds` | 10 | Sekunden bis zum erneuten Verstecken, 0 = nie (auch im Menü) |
+| `overflowMargin` | 12 | So viele pt ist der Platzhalter breiter als der freie Platz. Passt er trotzdem noch hinein, legt Tresen selbst in 20-pt-Schritten nach. |
+| `debug` | false | Schreibt jeden Zustandswechsel nach `~/Library/Logs/Tresen.log` |
+
+## Skripte
+
+Tresen hört auf die Distributed Notification `local.tresen.command`. Objekt ist `show`, `hide`, `login` (Start beim Anmelden einschalten), `log` oder `notch-demo` (alle Notch-Anzeigen nacheinander). Aus dem Terminal:
+
+```sh
+echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
+```
+
+## Entfernen
+
+1. Auf den Strich klicken, **Beim Anmelden starten** ausschalten, Tresen beenden.
+2. Wer den Abstand geändert hat, wählt vorher **Wie Apple** oder führt aus:
+   `defaults -currentHost delete -g NSStatusItemSpacing; defaults -currentHost delete -g NSStatusItemSelectionPadding`.
+3. `Tresen.app` löschen und `defaults delete local.tresen` ausführen.
+4. Tresen unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen entfernen oder `tccutil reset Accessibility local.tresen` ausführen.
+
+## Grenzen
+
+- Getestet nur auf einem MacBook Air mit Notch, eingebautem Bildschirm, macOS 27.2.1. Externe Monitore sind nicht ausprobiert.
+- Beim Klick auf `«` sieht man kurz die Einblend-Animation von macOS, bevor die Icons in der Leiste stehen.
+- Passen nicht alle versteckten Icons rechts neben die Notch, bleibt der Rest hinter `«`.
+- Kein „immer versteckt“-Bereich und keine Suche.
+- Die Helligkeit läuft über eine private Schnittstelle, die ein macOS-Update ändern kann.
+- Nicht notarisiert (siehe [Installieren](#installieren)).
+
+## Aufbau
+
+| Pfad | Inhalt |
+| --- | --- |
+| `Sources/main.swift` | Verstecken, Menü, Abstand |
+| `Sources/NotchHUD.swift` | Notch-Fenster, Federn und Zeichnen |
+| `Sources/SystemEvents.swift` | Medientasten, Lautstärke, Helligkeit, Strom- und Akku-Ereignisse |
+| `Sources/Text.swift` | Deutsche und englische Texte |
+| `icon/make_icon.swift` | Zeichnet das App-Icon (Befehl steht in `build.sh`) |
+| `tools/docs/main.swift` | Rechnet die Bilder in `docs/` mit dem Zeichencode der App |
+
+## Lizenz
+
+[MIT](LICENSE). Tresen hat nichts mit Apple zu tun.
