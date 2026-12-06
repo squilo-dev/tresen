@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var idleSeconds = 0.0
     /// Beim ersten Start offen bleiben, bis der Nutzer selbst versteckt.
     private var holdOpen = false
+    /// Nach einem Bildschirmwechsel wieder verstecken, sobald Maus und Menüs weg sind.
+    private var rehidePending = false
     /// Seit wann der Platzhalter im Überlauf liegt (also wirklich versteckt ist).
     private var hiddenSince: Date?
     private var lastHide = Date.distantPast
@@ -47,19 +49,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Nur eine Kopie: Die neueste gewinnt (z. B. nach einem Update aus dem Download-Ordner).
+        if let id = Bundle.main.bundleIdentifier {
+            for other in NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            where other != NSRunningApplication.current {
+                other.terminate()
+            }
+        }
         var initial: [String: Any] = ["autoHideSeconds": 10.0, "overflowMargin": 12.0]
         for kind in NotchEventKind.allCases { initial[kind.defaultsKey] = true }
         defaults.register(defaults: initial)
-        // Globale Abstandswerte nur anfassen, wenn sie im Tresen-Menü gewählt wurden.
-        if let raw = defaults.string(forKey: "itemSpacing"), let chosen = Spacing(rawValue: raw) {
-            applySpacing(chosen)
-        }
+        // Frühere Versionen haben die Wahl gespeichert und bei jedem Start neu gesetzt.
+        defaults.removeObject(forKey: "itemSpacing")
         startNotchEvents()
 
         spacer = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         spacer.autosaveName = spacerName
         spacer.isVisible = true
         if let button = spacer.button {
+            // Auch versteckt (ohne Bild) braucht der Platzhalter einen Namen für VoiceOver.
+            button.setAccessibilityLabel(tr("Tresen-Trenner", "Tresen divider"))
             button.target = self
             button.action = #selector(spacerClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -79,12 +88,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self, self.mode == .hidden else { return }
+            self.rehidePending = true
             self.show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.hide() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                // Nicht unter der Maus oder einem offenen Menü wegziehen; dann holt tick()
+                // das nach, auch wenn automatisches Verstecken aus ist.
+                guard let self, !self.mouseIsInMenuBar(), !self.aMenuIsOpen() else { return }
+                self.hide()
+            }
         }
 
         // Fernsteuerung für Skripte und Kurzbefehle: Distributed Notification
-        // "local.tresen.command" mit Objekt "hide", "show", "login", "log" oder "notch-demo".
+        // "local.tresen.command" mit Objekt "hide", "show", "log" oder "notch-demo". Jedes Programm
+        // kann das senden, deshalb hier nichts, was dauerhaft etwas ändert.
         DistributedNotificationCenter.default().addObserver(
             forName: .init("local.tresen.command"), object: nil, queue: .main
         ) { [weak self] note in
@@ -93,9 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "hide": self.hide()
             case "show": self.show()
             case "log": self.logState("log")
-            case "login": try? SMAppService.mainApp.register()
             case "notch-demo": self.events.demo()
-            default: self.mode == .hidden ? self.show() : self.hide()
+            default: if self.mode == .hidden { self.show() } else { self.hide() }
             }
         }
 
@@ -131,9 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Tresen ändert die Werte nur, wenn im Menü ein Abstand gewählt wird.
     private enum Spacing: String { case tight, medium, system }
 
-    /// Was gerade gilt: die Wahl im Menü, sonst der vorhandene globale Wert.
+    /// Was gerade global gilt; nil bei einem fremden Wert (dann kein Häkchen).
     private var spacing: Spacing? {
-        if let raw = defaults.string(forKey: "itemSpacing") { return Spacing(rawValue: raw) }
         let current = CFPreferencesCopyValue("NSStatusItemSpacing" as CFString, kCFPreferencesAnyApplication,
                                              kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) as? Int
         switch current {
@@ -159,7 +173,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func setSpacing(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let new = Spacing(rawValue: raw), new != spacing else { return }
-        defaults.set(new.rawValue, forKey: "itemSpacing")
         applySpacing(new)
         let alert = NSAlert()
         alert.messageText = tr("Abstand geändert", "Spacing changed")
@@ -177,16 +190,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         events.start()
     }
 
-    /// Einmal nach der Erlaubnis fragen; danach nur noch über das Menü.
+    /// Einmal pro Version nach der Erlaubnis fragen, danach nur noch über das Menü. Jede neue
+    /// Version hat eine neue Ad-hoc-Signatur, die alte Erlaubnis gilt dann nicht mehr.
     private func askAccessibilityOnce() {
-        guard !events.hasKeyAccess, !defaults.bool(forKey: "notch.askedAccessibility") else { return }
-        defaults.set(true, forKey: "notch.askedAccessibility")
+        // Nur fragen, wenn die Erlaubnis überhaupt gebraucht wird.
+        guard !events.hasKeyAccess, events.isEnabled(.volume) || events.isEnabled(.brightness) else { return }
+        let build = Self.buildIdentity
+        guard defaults.string(forKey: "notch.askedAccessibilityBuild") != build else { return }
+        defaults.set(build, forKey: "notch.askedAccessibilityBuild")
+        defaults.removeObject(forKey: "notch.askedAccessibility")
         events.requestAccessibility()
+    }
+
+    /// Version, Build und Zeitpunkt des Programms: ändert sich mit jedem Release und jedem Neubau.
+    private static var buildIdentity: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let built = (try? Bundle.main.executableURL?.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate?.timeIntervalSince1970 ?? 0
+        return "\(info["CFBundleShortVersionString"] ?? "?")-\(info["CFBundleVersion"] ?? "?")-\(Int(built))"
     }
 
     @objc private func toggleNotchEvent(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let kind = NotchEventKind(rawValue: raw) else { return }
         defaults.set(!defaults.bool(forKey: kind.defaultsKey), forKey: kind.defaultsKey)
+        events.updateTap()
     }
 
     @objc private func allowAccessibility() {
@@ -212,20 +239,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         logState("show")
     }
 
-    private func hide() {
+    /// Gibt false zurück, wenn gerade nicht gemessen werden kann.
+    @discardableResult
+    private func hide() -> Bool {
         holdOpen = false
-        guard let window = spacer.button?.window, let screen = window.screen ?? NSScreen.main else { return }
+        guard let window = spacer.button?.window, let screen = window.screen ?? NSScreen.main else { return false }
         // Messen geht nur, solange der Platzhalter rechts in der Leiste steht.
         let frame = window.frame
-        guard window.occlusionState.contains(.visible), !isInRevealRow(frame, on: screen) else { return }
+        guard window.occlusionState.contains(.visible), !isInRevealRow(frame, on: screen) else { return false }
         let free = frame.maxX - leftLimit(on: screen)
+        // Nie breiter als der ganze Platz rechts der Notch: Was dort nie passen kann, legt
+        // macOS allein in den Überlauf, und die Icons links davon blieben sichtbar.
+        let room = screen.frame.maxX - leftLimit(on: screen)
         mode = .hidden
+        rehidePending = false
         hiddenSince = nil
         lastHide = Date()
         spacer.button?.image = nil
         spacer.button?.toolTip = nil
-        spacer.length = (free + defaults.double(forKey: "overflowMargin") + extra).rounded()
+        spacer.length = min(free + defaults.double(forKey: "overflowMargin") + extra, room - 1).rounded()
         logState("hide")
+        return true
     }
 
     /// Wird bei jeder Fensteränderung des Platzhalters und jede Sekunde aufgerufen.
@@ -248,6 +282,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 show()
             }
         } else if Date().timeIntervalSince(lastHide) > 0.5 {
+            guard extra < 400 else {
+                // Hilft alles nicht: sichtbar lassen statt jede Sekunde neu zu versuchen.
+                logState("gebe auf")
+                extra = 0
+                show()
+                holdOpen = true
+                return
+            }
             // Passt trotz Messung rechts hinein (z. B. ist ein sichtbares Icon
             // verschwunden): schmal machen, neu messen, etwas breiter verstecken.
             extra = min(extra + 20, 400)
@@ -259,6 +301,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func tick() {
         check()
+        if rehidePending, mode == .shown, !mouseIsInMenuBar(), !aMenuIsOpen() {
+            hide()
+            return
+        }
         guard mode == .shown, !holdOpen, autoHideSeconds > 0 else { return }
         // Nicht verstecken, solange die Maus in der Menüleiste ist oder ein Menü offen steht.
         if mouseIsInMenuBar() || aMenuIsOpen() {
@@ -269,13 +315,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if idleSeconds >= autoHideSeconds { hide() }
     }
 
+    /// Rechter Rand der Notch. Über die Breiten gerechnet (die Flächen liegen an den
+    /// Bildschirmrändern), damit es auch neben einem zweiten Bildschirm stimmt.
     private func leftLimit(on screen: NSScreen) -> CGFloat {
-        screen.auxiliaryTopRightArea?.minX ?? screen.frame.midX
+        guard let right = screen.auxiliaryTopRightArea else { return screen.frame.midX }
+        return screen.frame.maxX - right.width
     }
 
     /// Liegt der Platzhalter in macOS' aufgeklappter Reihe links der Notch?
     private func isInRevealRow(_ frame: NSRect, on screen: NSScreen) -> Bool {
-        if let left = screen.auxiliaryTopLeftArea { return frame.maxX <= left.maxX + 1 }
+        if let left = screen.auxiliaryTopLeftArea { return frame.maxX <= screen.frame.minX + left.width + 1 }
         return frame.maxX < screen.frame.midX
     }
 
@@ -302,8 +351,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           NSStringFromRect(window.frame), window.occlusionState.contains(.visible) ? 1 : 0)
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Tresen.log")
         let text = "\(Date()) \(line)\n"
+        // Nicht endlos wachsen lassen.
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 2_000_000 {
+            try? FileManager.default.removeItem(at: url)
+        }
         if let h = try? FileHandle(forWritingTo: url) {
-            h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); try? h.close()
+            // Die werfende Variante: Die alte write(_:) beendet die App bei vollem Laufwerk.
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data(text.utf8))
+            try? h.close()
         } else {
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
@@ -377,7 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let login = NSMenuItem(title: tr("Beim Anmelden starten", "Launch at Login"), action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        login.state = switch SMAppService.mainApp.status {
+        case .enabled: .on
+        case .requiresApproval: .mixed
+        default: .off
+        }
         menu.addItem(login)
 
         let help = NSMenuItem(title: tr("So funktioniert’s …", "How It Works …"), action: #selector(showHelp), keyEquivalent: "")
@@ -400,7 +460,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func hideFromMenu() {
         // Erst nachdem das Menü zu ist, sonst stimmt die Messung nicht.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.hide() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self else { return }
+            self.extra = 0
+            if !self.hide() { self.explainCannotHide() }
+        }
+    }
+
+    /// Verstecken geht nur, wenn der Strich rechts neben der Notch steht. Nach der ersten
+    /// Installation steht er oft ganz links, also selbst hinter «.
+    private func explainCannotHide() {
+        let alert = NSAlert()
+        alert.messageText = tr("Der Strich steht nicht rechts neben der Notch", "The divider isn’t right of the notch")
+        alert.informativeText = tr("Tresen kann nur verstecken, wenn der Strich rechts neben der Notch in der Menüleiste steht. Auf « klicken und den Strich mit gedrückter ⌘-Taste nach rechts neben die Notch ziehen.",
+                                   "Tresen can only hide icons while the divider sits in the menu bar right of the notch. Click «, then hold ⌘ and drag the divider to the right of the notch.")
+        NSApp.activate()
+        alert.runModal()
     }
 
     @objc private func setAutoHide(_ sender: NSMenuItem) {
@@ -409,6 +484,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleLoginItem() {
+        // Wartet auf Freigabe in den Systemeinstellungen: dorthin statt erneut anzumelden.
+        if SMAppService.mainApp.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()

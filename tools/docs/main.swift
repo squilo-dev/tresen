@@ -8,11 +8,12 @@ import UniformTypeIdentifiers
 //   build/docs overview docs/notch-displays.de.png -AppleLanguages "(de)"
 //   build/docs gif docs/notch.gif -AppleLanguages "(en)"
 let args = CommandLine.arguments
-let geo = NotchGeometry.current()
+let geo = NotchGeometry.current()!
 let panel = geo.panelFrame
 let scale: CGFloat = 2
 
-/// Nachgezeichnete Menüleiste: Verlauf wie ein Hintergrundbild, links zwei Menütitel, rechts leer.
+/// Nachgezeichnete Menüleiste: Verlauf wie ein Hintergrundbild, links zwei Menütitel, rechts leer,
+/// in der Mitte die Kamera-Notch. Die ist auf dem echten Bildschirm immer da; die Anzeige wächst nur seitlich aus ihr heraus.
 func drawBar(_ size: NSSize) {
     NSGradient(colors: [NSColor(srgbRed: 0.09, green: 0.10, blue: 0.42, alpha: 1),
                         NSColor(srgbRed: 0.22, green: 0.11, blue: 0.47, alpha: 1)])!
@@ -22,6 +23,19 @@ func drawBar(_ size: NSSize) {
         let s = (title as NSString).size(withAttributes: attrs)
         (title as NSString).draw(at: NSPoint(x: x, y: (size.height - s.height) / 2), withAttributes: attrs)
     }
+    // Gleiche Form wie die zugeklappte Anzeige: unten runde Ecken (10 pt), oben bündig mit der Bildschirmkante.
+    let notch = NSRect(x: (size.width - geo.notchWidth) / 2, y: 0, width: geo.notchWidth, height: size.height)
+    let r = min(10, size.height / 2)
+    let path = NSBezierPath()
+    path.move(to: NSPoint(x: notch.minX, y: notch.maxY))
+    path.line(to: NSPoint(x: notch.minX, y: notch.minY + r))
+    path.appendArc(withCenter: NSPoint(x: notch.minX + r, y: notch.minY + r), radius: r, startAngle: 180, endAngle: 270)
+    path.line(to: NSPoint(x: notch.maxX - r, y: notch.minY))
+    path.appendArc(withCenter: NSPoint(x: notch.maxX - r, y: notch.minY + r), radius: r, startAngle: 270, endAngle: 360)
+    path.line(to: NSPoint(x: notch.maxX, y: notch.maxY))
+    path.close()
+    NSColor.black.setFill()
+    path.fill()
 }
 
 func snapshot(_ view: NotchHUDView) -> CGImage {
@@ -39,8 +53,8 @@ func snapshot(_ view: NotchHUDView) -> CGImage {
 
 func makeView() -> NotchHUDView { NotchHUDView(frame: NSRect(origin: .zero, size: panel.size), geometry: geo) }
 
-let ac = PowerState(onAC: true, percent: 64, charging: true, charged: false)
-let battery = PowerState(onAC: false, percent: 64, charging: false, charged: false)
+let ac = PowerState(onAC: true, percent: 64, charged: false)
+let battery = PowerState(onAC: false, percent: 64, charged: false)
 
 if args[1] == "gif" {
     let view = makeView()

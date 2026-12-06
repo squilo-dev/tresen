@@ -12,7 +12,7 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
 - **Notch-Anzeigen.** Bei Lautstärke, Helligkeit, Strom an oder ab, vollem oder niedrigem Akku und Stromsparmodus geht die Notch kurz auf: links ein Symbol, rechts ein Balken oder ein kurzer Text. Apples eigenes Banner für Lautstärke und Helligkeit ersetzt Tresen.
 - **Abstand der Icons.** Wie Apple (16 pt), mittel oder eng, für die Icons anderer Apps.
 - Start beim Anmelden, Deutsch und Englisch (folgt der Systemsprache).
-- Kein Netzwerkzugriff, keine Statistik. Rund 1.200 Zeilen Swift, ohne Xcode gebaut.
+- Kein Netzwerkzugriff, keine Statistik. Rund 1.500 Zeilen Swift, ohne Xcode gebaut.
 
 ## Voraussetzungen
 
@@ -29,6 +29,8 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
    Meldet macOS, die App sei beschädigt: im Terminal `xattr -dr com.apple.quarantine /Applications/Tresen.app` ausführen und erneut öffnen.
 4. Tresen zeigt eine kurze Anleitung und fragt dann nach den Bedienungshilfen. Die braucht es nur für Lautstärke und Helligkeit (siehe [Rechte](#rechte-und-datenschutz)).
 
+Nach einem Update fragt Tresen noch einmal nach den Bedienungshilfen: Jede Version hat eine neue Signatur, die alte Erlaubnis gilt dann nicht mehr. Kommt bei den Lautstärketasten trotzdem Apples Banner, Tresen unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen aus- und wieder einschalten.
+
 ### Selbst bauen
 
 ```sh
@@ -37,16 +39,17 @@ git clone https://github.com/squilo-dev/tresen.git
 cd tresen
 ./build.sh install            # baut und kopiert nach ~/Applications/Tresen.app
 open ~/Applications/Tresen.app
+./build.sh test               # optional: führt die Prüfungen in tests/ aus
 ```
 
-Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt eine neue Ad-hoc-Signatur, deshalb fragt macOS nach jedem Neubau wieder nach den Bedienungshilfen.
+Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt eine neue Ad-hoc-Signatur, deshalb fragt macOS nach jedem Neubau wieder nach den Bedienungshilfen; `./build.sh install` entfernt dafür den alten Eintrag.
 
 ## Bedienung
 
 - **Versteckte Icons zeigen:** auf `«` klicken.
 - **Sortieren:** solange alles gezeigt wird, mit gedrückter ⌘-Taste Icons links (versteckt) oder rechts (sichtbar) vom Strich ablegen. Neue Icons landen ganz links, sind also erst einmal versteckt.
-- **Menü:** Klick auf den Strich. Darin: Icons jetzt verstecken, Zeit fürs automatische Verstecken (5 Sekunden bis nie), Abstand der Icons, Notch-Anzeigen (einzeln abschaltbar, mit Vorschau), Start beim Anmelden, Anleitung und Beenden.
-- **Lautstärke- und Helligkeitstasten:** ⌥ + Taste öffnet wie gewohnt die Systemeinstellungen, ⌥⇧ + Taste macht feine Schritte (1/64).
+- **Menü:** Klick auf den Strich. Darin: Icons jetzt verstecken, Zeit fürs automatische Verstecken (5 Sekunden bis nie), Abstand der Icons, Notch-Anzeigen (einzeln abschaltbar, mit Vorschau), Start beim Anmelden, Anleitung und Beenden. Steht der Strich nicht rechts neben der Notch, erklärt „Icons jetzt verstecken“, wie er dorthin kommt.
+- **Lautstärke- und Helligkeitstasten:** ⌥ + Taste öffnet wie gewohnt die Systemeinstellungen, ⌥⇧ + Taste macht feine Schritte (1/64). Ist „Feedback bei Lautstärkeänderung“ an, klickt Tresen wie macOS; ⇧ + Taste kehrt das für einen Druck um.
 
 ## Notch-Anzeigen
 
@@ -60,11 +63,11 @@ Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt e
 
 Ein neues Ereignis wartet, bis das laufende fertig ist. Lautstärke und Helligkeit verdrängen alles andere sofort. Mit „Bewegung reduzieren“ (Systemeinstellungen → Bedienungshilfen → Anzeige) gibt es keine Animation.
 
-Die Lautstärke stellt Tresen über CoreAudio in Sechzehntelschritten ein wie macOS, die Helligkeit des eingebauten Bildschirms über DisplayServices, eine private Schnittstelle. Ausgabegeräte ohne regelbare Lautstärke und externe Bildschirme bleiben bei macOS.
+Die Lautstärke stellt Tresen über CoreAudio in Sechzehntelschritten ein wie macOS, die Helligkeit des eingebauten Bildschirms über DisplayServices, eine private Schnittstelle. Ausgabegeräte ohne regelbare Lautstärke (bei der Stummtaste: ohne Stummschalter) bleiben bei macOS. Die Helligkeitstasten regeln den eingebauten Bildschirm, solange der Zeiger auf ihm ist; steht er auf einem anderen Bildschirm, übernimmt macOS.
 
 ## Rechte und Datenschutz
 
-- **Bedienungshilfen:** macOS 27 zeigt für Lautstärke und Helligkeit ein eigenes Banner oben rechts. Damit es nicht zusätzlich zur Notch erscheint, fängt Tresen die Lautstärke- und Helligkeitstasten mit einem Event Tap ab und stellt die Werte selbst ein. Der Tap hört nur auf systemdefinierte Ereignisse (die Medientasten), nicht auf normales Tippen. Ohne die Erlaubnis funktioniert alles andere, bei Lautstärke und Helligkeit kommt dann Apples Banner. Erlauben lässt es sich später im Menü (Notch-Anzeigen).
+- **Bedienungshilfen:** macOS 27 zeigt für Lautstärke und Helligkeit ein eigenes Banner oben rechts. Damit es nicht zusätzlich zur Notch erscheint, fängt Tresen die Lautstärke- und Helligkeitstasten mit einem Event Tap ab und stellt die Werte selbst ein. Der Tap hört nur auf systemdefinierte Ereignisse (die Medientasten), nicht auf normales Tippen. Ohne die Erlaubnis funktioniert alles andere, bei Lautstärke und Helligkeit kommt dann Apples Banner. Erlauben lässt es sich später im Menü (Notch-Anzeigen). Sind Lautstärke- und Helligkeitsanzeige beide aus, entfernt Tresen den Tap. Tresen ist mit gehärteter Laufzeit signiert, andere Programme können also keinen Code einschleusen, um die Erlaubnis mitzunutzen.
 - **Nichts verlässt den Mac.** Tresen hat keinen Netzwerk-Code und sammelt nichts. Die Einstellungen liegen in `~/Library/Preferences/local.tresen.plist`.
 - **Abstand der Icons** ist eine globale Einstellung für alle Apps. Tresen ändert sie nur, wenn im Menü ein Abstand gewählt wird.
 
@@ -92,7 +95,7 @@ Neben dem Menü lassen sich ein paar Werte mit `defaults write local.tresen …`
 
 ## Skripte
 
-Tresen hört auf die Distributed Notification `local.tresen.command`. Objekt ist `show`, `hide`, `login` (Start beim Anmelden einschalten), `log` oder `notch-demo` (alle Notch-Anzeigen nacheinander). Aus dem Terminal:
+Tresen hört auf die Distributed Notification `local.tresen.command`. Objekt ist `show`, `hide`, `log` oder `notch-demo` (alle Notch-Anzeigen nacheinander). Jedes Programm kann sie senden, deshalb gibt es keinen Befehl, der eine Einstellung dauerhaft ändert. Aus dem Terminal:
 
 ```sh
 echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
@@ -125,6 +128,7 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `Sources/Text.swift` | Deutsche und englische Texte |
 | `icon/make_icon.swift` | Zeichnet das App-Icon (Befehl steht in `build.sh`) |
 | `tools/docs/main.swift` | Rechnet die Bilder in `docs/` mit dem Zeichencode der App |
+| `tests/main.swift` | Prüfungen für Schritte, Akku-Regeln, Anschlag-Feder und Warteschlange (`./build.sh test`) |
 
 ## Lizenz
 

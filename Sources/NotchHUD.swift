@@ -31,16 +31,27 @@ struct NotchContent {
     }
 }
 
+/// Wie `asyncAfter`, läuft aber auch, solange ein Menü oder Dialog von Tresen offen ist
+/// (die Hauptwarteschlange und normale Timer stehen dann still).
+@discardableResult
+func afterDelay(_ seconds: TimeInterval, _ block: @escaping () -> Void) -> Timer {
+    let timer = Timer(timeInterval: seconds, repeats: false) { _ in block() }
+    RunLoop.main.add(timer, forMode: .common)
+    return timer
+}
+
 final class NotchHUD {
     private var panel: NotchPanel?
     private var view: NotchHUDView?
-    private var current: NotchContent?
-    private var queue: [NotchContent] = []
-    private var collapseWork: DispatchWorkItem?
+    private(set) var current: NotchContent?
+    private(set) var queue: [NotchContent] = []
+    private var collapseTimer: Timer?
+    private var watchdog: Timer?
 
     func show(_ content: NotchContent) {
-        if let current, current.kind != content.kind, !content.isSlider {
-            // Anderes Ereignis läuft noch: hinten anstellen, gleiche Art nur einmal.
+        let busy = current != nil || !queue.isEmpty
+        if busy, current?.kind != content.kind, !content.isSlider {
+            // Anderes Ereignis läuft noch oder wartet schon: hinten anstellen, gleiche Art nur einmal.
             queue.removeAll { $0.kind == content.kind }
             queue.append(content)
             if queue.count > 5 { queue.removeFirst() }
@@ -50,31 +61,46 @@ final class NotchHUD {
     }
 
     private func display(_ content: NotchContent) {
+        guard let (panel, view) = ensurePanel() else {
+            // Kein Bildschirm da (zugeklappt am Dock, Monitor gerade abgezogen): nichts zeigen.
+            current = nil
+            queue.removeAll()
+            return
+        }
         current = content
-        let (panel, view) = ensurePanel()
         view.setContent(content)
         panel.orderFrontRegardless()
         view.expand()
-        collapseWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.view?.collapse() }
-        collapseWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + content.duration, execute: work)
+        collapseTimer?.invalidate()
+        collapseTimer = afterDelay(content.duration) { [weak self] in self?.startCollapse() }
+    }
+
+    private func startCollapse() {
+        view?.collapse()
+        // Läuft die Animation nicht zu Ende (Bildschirm schläft oder ist weg), trotzdem
+        // aufräumen, sonst warten alle weiteren Anzeigen für immer.
+        watchdog?.invalidate()
+        watchdog = afterDelay(1.5) { [weak self] in
+            guard let self, self.current != nil, let view = self.view, !view.isExpanded else { return }
+            view.finishCollapse()
+        }
     }
 
     private func collapsed() {
         panel?.orderOut(nil)
         current = nil
         guard !queue.isEmpty else { return }
-        let next = queue.removeFirst()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-            guard let self, self.current == nil else { return }
-            self.display(next)
+        afterDelay(0.12) { [weak self] in
+            // Erst hier aus der Schlange nehmen: Kam inzwischen eine Taste dazwischen,
+            // wartet die nächste Anzeige weiter, statt verloren zu gehen.
+            guard let self, self.current == nil, !self.queue.isEmpty else { return }
+            self.display(self.queue.removeFirst())
         }
     }
 
     /// Legt das Fenster an bzw. richtet es neu an der Notch aus.
-    private func ensurePanel() -> (NotchPanel, NotchHUDView) {
-        let geometry = NotchGeometry.current()
+    private func ensurePanel() -> (NotchPanel, NotchHUDView)? {
+        guard let geometry = NotchGeometry.current() else { return nil }
         let frame = geometry.panelFrame
         if let panel, let view {
             if view.geometry != geometry, !view.isExpanded {
@@ -128,14 +154,16 @@ struct NotchGeometry: Equatable {
                       width: width, height: height)
     }
 
-    /// Eingebauter Bildschirm mit Notch, sonst Mitte des Hauptbildschirms.
-    static func current() -> NotchGeometry {
+    /// Eingebauter Bildschirm mit Notch, sonst Mitte des Hauptbildschirms; ohne Bildschirm nil.
+    static func current() -> NotchGeometry? {
         if let screen = NSScreen.screens.first(where: { $0.auxiliaryTopLeftArea != nil && $0.safeAreaInsets.top > 0 }),
            let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            return NotchGeometry(screenFrame: screen.frame, notchMinX: screen.frame.minX + left.maxX,
-                                 notchMaxX: screen.frame.minX + right.minX, height: screen.safeAreaInsets.top)
+            // Nur die Breiten nutzen: Die Flächen liegen an den Bildschirmrändern. So stimmt es
+            // auch, wenn der eingebaute Bildschirm neben einem anderen nicht bei x = 0 liegt.
+            return NotchGeometry(screenFrame: screen.frame, notchMinX: screen.frame.minX + left.width,
+                                 notchMaxX: screen.frame.maxX - right.width, height: screen.safeAreaInsets.top)
         }
-        let screen = NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
         let bar = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
         return NotchGeometry(screenFrame: screen.frame, notchMinX: screen.frame.midX, notchMaxX: screen.frame.midX,
                              height: max(bar, 24))
@@ -145,6 +173,8 @@ struct NotchGeometry: Equatable {
 final class NotchHUDView: NSView {
     var geometry: NotchGeometry
     var onCollapsed: (() -> Void)?
+    /// „Bewegung reduzieren“. Die Prüfungen schalten es ab, damit sie die Feder überall messen.
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private(set) var isExpanded = false
 
     private var content: NotchContent?
@@ -163,7 +193,7 @@ final class NotchHUDView: NSView {
     private var dim: CGFloat = 0
     private var dimTarget: CGFloat = 0
     /// Am Anschlag federt der Balken ein paar Punkt über sein Ende hinaus.
-    private var stretch: CGFloat = 0
+    private(set) var stretch: CGFloat = 0
     private var stretchVelocity: CGFloat = 0
     private var stretchAtEnd = true
 
@@ -193,10 +223,12 @@ final class NotchHUDView: NSView {
                 levelHoldUntil = wing < neededWing * 0.8 ? clock + 0.1 : 0
             }
             if let previous = content.previous, CGFloat(previous) == new, new >= 0.999 || new <= 0.001,
-               content.wasDimmed == nil || content.wasDimmed == dimmed {
+               content.wasDimmed == nil || content.wasDimmed == dimmed,
+               abs(stretch) < 0.3, abs(stretchVelocity) < 3 {
+                // Sanfter Anstoß, aber nur aus der Ruhe: Beim Halten der Taste kommt die Wiederholung
+                // schneller, als die Feder ausschwingt, sonst schaukelt sie sich auf.
                 stretchAtEnd = new >= 0.999
-                // Sanfter Anstoß; beim Halten der Taste nicht aufaddieren, sonst schaukelt es.
-                stretchVelocity = max(stretchVelocity, 95)
+                stretchVelocity = 95
             }
             levelTarget = new
             dimTarget = dimmed ? 1 : 0
@@ -231,10 +263,23 @@ final class NotchHUDView: NSView {
         startAnimating()
     }
 
+    /// Zuklappen sofort abschließen, ohne Animation.
+    func finishCollapse() {
+        link?.invalidate()
+        link = nil
+        settle()
+        onCollapsed?()
+    }
+
     private func startAnimating() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            settle()
-            if target == 0 { DispatchQueue.main.async { [weak self] in self?.onCollapsed?() } }
+        if reduceMotion() {
+            if target == 0 {
+                finishCollapse()
+            } else {
+                link?.invalidate()
+                link = nil
+                settle()
+            }
             return
         }
         guard link == nil else { return }
@@ -327,7 +372,9 @@ final class NotchHUDView: NSView {
         let maxX = cx + geometry.notchWidth / 2 + wing
         // Runde Ecken auch bei fast geschlossenen Flügeln: Sonst steht beim Zu- und Aufklappen
         // kurz ein eckiges Rechteck über die runde echte Notch hinaus.
-        let radius = min(10, h / 2)
+        // Ohne Notch (Breite 0) dürfen die Ecken nicht größer sein als die halbe Form, sonst
+        // überkreuzt sich der Pfad in den ersten Bildern.
+        let radius = min(10, h / 2, (maxX - minX) / 2)
         let ear = min(NotchGeometry.ear, wing / 2)
 
         // Schwarze Fläche mit runden unteren Ecken und weichem Übergang zur Bildschirmkante.

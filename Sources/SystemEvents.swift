@@ -26,9 +26,6 @@ enum NotchEventKind: String, CaseIterable {
         case .lowPowerMode: tr("Stromsparmodus an / aus", "Low Power Mode on / off")
         }
     }
-
-    /// Braucht den Event Tap und damit die Bedienungshilfen-Erlaubnis.
-    var needsAccessibility: Bool { self == .volume || self == .brightness }
 }
 
 final class SystemEvents {
@@ -36,13 +33,16 @@ final class SystemEvents {
     var isEnabled: (NotchEventKind) -> Bool = { _ in true }
 
     private var tap: CFMachPort?
-    private var trustTimer: Timer?
+    private var tapSource: CFRunLoopSource?
+    private var watchTimer: Timer?
     private var lastPower: PowerState?
+    private var chargedShown = false
     private var lastLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var brightnessTarget: Float?
     private var brightnessTimer: Timer?
 
-    var hasKeyAccess: Bool { tap != nil }
+    /// Bedienungshilfen erlaubt (für die aktuelle Signatur).
+    var hasKeyAccess: Bool { AXIsProcessTrusted() }
 
     func start() {
         lastPower = PowerState.read()
@@ -51,46 +51,61 @@ final class SystemEvents {
             guard let context else { return }
             Unmanaged<SystemEvents>.fromOpaque(context).takeUnretainedValue().powerChanged()
         }, context)?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+            // Auch während ein Tresen-Menü oder -Dialog offen ist.
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
         NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil,
                                                queue: .main) { [weak self] _ in self?.lowPowerChanged() }
-        installTapWhenAllowed()
+        updateTap()
+        // macOS meldet nicht, wenn die Bedienungshilfen erteilt oder entzogen werden (auch nicht,
+        // wenn sie nach einem Update nicht mehr gelten), also regelmäßig nachsehen.
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.updateTap() }
+        RunLoop.main.add(timer, forMode: .common)
+        watchTimer = timer
     }
 
     /// Systemdialog für die Bedienungshilfen zeigen.
     func requestAccessibility() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        installTapWhenAllowed()
+        updateTap()
     }
 
-    /// Den Tap anlegen, sobald die Erlaubnis da ist (macOS meldet sie nicht, also nachsehen).
-    func installTapWhenAllowed() {
-        guard tap == nil else { return }
-        if installTap() { return }
-        guard trustTimer == nil else { return }
-        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            if self.installTap() {
-                timer.invalidate()
-                self.trustTimer = nil
+    /// Tap nur halten, solange er gebraucht wird und erlaubt ist. Sonst liefe jedes
+    /// systemdefinierte Ereignis (auch Mausklicks) umsonst durch Tresen.
+    func updateTap() {
+        let wanted = isEnabled(.volume) || isEnabled(.brightness)
+        let trusted = AXIsProcessTrusted()
+        if let tap {
+            if !wanted || !trusted {
+                removeTap()
+            } else if !CGEvent.tapIsEnabled(tap: tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
             }
+        } else if wanted && trusted {
+            installTap()
         }
     }
 
-    private func installTap() -> Bool {
-        guard tap == nil else { return true }
-        guard AXIsProcessTrusted() else { return false }
+    private func installTap() {
         let mask = CGEventMask(1 << 14) // NX_SYSDEFINED: Medientasten
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: tapCallback,
-                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         self.tap = tap
-        return true
+        tapSource = source
+    }
+
+    private func removeTap() {
+        guard let tap else { return }
+        CGEvent.tapEnable(tap: tap, enable: false)
+        if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
+        CFMachPortInvalidate(tap)
+        self.tap = nil
+        tapSource = nil
     }
 
     // MARK: Tasten
@@ -104,17 +119,27 @@ final class SystemEvents {
         guard type.rawValue == 14, let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 else { return pass }
         let key = (ns.data1 & 0xFFFF_0000) >> 16
         let isDown = ((ns.data1 & 0xFF00) >> 8) == 0xA
+        let isRepeat = ns.data1 & 0x1 != 0
         let flags = ns.modifierFlags
         if flags.contains(.option) && !flags.contains(.shift) { return pass }
         let fine = flags.contains(.option) && flags.contains(.shift)
 
         switch key {
         case 0, 1, 7: // lauter, leiser, stumm
-            guard isEnabled(.volume), let device = Audio.outputDevice(), Audio.canSetVolume(device) else { return pass }
-            if isDown { changeVolume(device, key: key, fine: fine) }
+            // Geräte ohne regelbare Lautstärke (oder ohne Stummschalter) bleiben bei macOS.
+            guard isEnabled(.volume), let device = Audio.outputDevice(), Audio.canSetVolume(device),
+                  key != 7 || Audio.canMute(device) else { return pass }
+            // Stumm nicht per Tastenwiederholung hin- und herschalten.
+            if isDown && !(key == 7 && isRepeat) {
+                changeVolume(device, key: key, fine: fine, shift: flags.contains(.shift))
+            }
             return nil
         case 2, 3: // heller, dunkler
-            guard isEnabled(.brightness), let display = Brightness.builtinDisplay() else { return pass }
+            // Nur den eingebauten Bildschirm, und nur wenn der Zeiger auf ihm ist: Externe
+            // Apple-Monitore regelt dann weiter macOS.
+            guard isEnabled(.brightness), let display = Brightness.builtinDisplay(),
+                  Brightness.pointerDisplay().map({ $0 == display }) ?? true,
+                  Brightness.get(display) != nil else { return pass }
             if isDown { changeBrightness(display, up: key == 2, fine: fine) }
             return nil
         default:
@@ -122,8 +147,7 @@ final class SystemEvents {
         }
     }
 
-    private func changeVolume(_ device: AudioObjectID, key: Int, fine: Bool) {
-        let steps: Float = fine ? 64 : 16
+    private func changeVolume(_ device: AudioObjectID, key: Int, fine: Bool, shift: Bool) {
         var volume = Audio.volume(device) ?? 0
         var muted = Audio.isMuted(device)
         let before = (volume, muted)
@@ -133,28 +157,41 @@ final class SystemEvents {
             Audio.setMuted(device, muted)
         case 0:
             if muted { muted = false; Audio.setMuted(device, false) }
-            volume = min(1, ((volume * steps).rounded() + 1) / steps)
+            volume = Self.nextLevel(volume, up: true, fine: fine)
             Audio.setVolume(device, volume)
         default:
-            volume = max(0, ((volume * steps).rounded() - 1) / steps)
+            volume = Self.nextLevel(volume, up: false, fine: fine)
             Audio.setVolume(device, volume)
         }
         show(Self.volumeContent(Double(volume), muted: muted, previous: Double(before.0), wasMuted: before.1))
+        // Wie macOS: Klick bei „Feedback bei Lautstärkeänderung“, ⇧ kehrt es für diesen Druck um.
+        if key != 7, !muted, Self.playsFeedback != (shift && !fine) {
+            Self.feedbackSound?.stop()
+            Self.feedbackSound?.play()
+        }
+    }
+
+    private static let feedbackSound = NSSound(
+        contentsOfFile: "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff",
+        byReference: true)
+
+    private static var playsFeedback: Bool {
+        (CFPreferencesCopyAppValue("com.apple.sound.beep.feedback" as CFString, kCFPreferencesAnyApplication)
+            as? Int ?? 0) == 1
     }
 
     private func changeBrightness(_ display: CGDirectDisplayID, up: Bool, fine: Bool) {
         guard let now = Brightness.get(display) else { return }
-        let steps: Float = fine ? 64 : 16
         let base = brightnessTarget ?? now
-        let target = max(0, min(1, ((base * steps).rounded() + (up ? 1 : -1)) / steps))
+        let target = Self.nextLevel(base, up: up, fine: fine)
         brightnessTarget = target
         show(Self.brightnessContent(Double(target), previous: Double(base)))
 
-        // Sanft überblenden wie macOS, in ~0,12 s.
+        // Sanft überblenden wie macOS, in ~0,12 s. Auch während ein Tresen-Dialog offen ist.
         brightnessTimer?.invalidate()
         let start = now
         var frame = 0
-        brightnessTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
             frame += 1
             let t = min(1, Float(frame) / 7)
             Brightness.set(display, start + (target - start) * t)
@@ -164,21 +201,48 @@ final class SystemEvents {
                 self?.brightnessTarget = nil
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        brightnessTimer = timer
+    }
+
+    /// Nächster Stand in Sechzehntel- (fein: Vierundsechzigstel-)Schritten wie macOS,
+    /// krumme Werte rasten dabei ein.
+    static func nextLevel(_ value: Float, up: Bool, fine: Bool) -> Float {
+        let steps: Float = fine ? 64 : 16
+        return max(0, min(1, ((value * steps).rounded() + (up ? 1 : -1)) / steps))
     }
 
     // MARK: Strom und Akku
+
+    /// Welche Anzeigen ein Wechsel des Akkuzustands auslöst (vor den Schaltern im Menü).
+    static func powerEvents(from old: PowerState, to new: PowerState, chargedShown: Bool) -> [NotchEventKind] {
+        var kinds: [NotchEventKind] = []
+        if new.onAC != old.onAC {
+            kinds.append(.power)
+        } else if new.onAC, new.charged, !old.charged, !chargedShown {
+            // Einmal pro Einstecken: Mit Ladegrenze kann „geladen“ mehrmals kippen.
+            kinds.append(.charged)
+        }
+        if !new.onAC, [20, 10].contains(where: { old.percent > $0 && new.percent <= $0 }) {
+            kinds.append(.lowBattery)
+        }
+        return kinds
+    }
 
     private func powerChanged() {
         guard let new = PowerState.read() else { return }
         guard let old = lastPower else { lastPower = new; return }
         lastPower = new
-        if new.onAC != old.onAC {
-            if isEnabled(.power) { show(Self.powerContent(new)) }
-        } else if new.onAC, new.charged, !old.charged, isEnabled(.charged) {
-            show(Self.chargedContent())
-        }
-        if !new.onAC, isEnabled(.lowBattery), [20, 10].contains(where: { old.percent > $0 && new.percent <= $0 }) {
-            show(Self.lowBatteryContent(new.percent))
+        if new.onAC != old.onAC { chargedShown = false }
+        for kind in Self.powerEvents(from: old, to: new, chargedShown: chargedShown) where isEnabled(kind) {
+            switch kind {
+            case .power: show(Self.powerContent(new))
+            case .charged:
+                chargedShown = true
+                show(Self.chargedContent())
+            case .lowBattery: show(Self.lowBatteryContent(new.percent))
+            default: break
+            }
         }
     }
 
@@ -250,7 +314,7 @@ final class SystemEvents {
         let percent = lastPower?.percent ?? 80
         show(Self.volumeContent(0.6, muted: false, previous: 0.3, wasMuted: false))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show(Self.volumeContent(0.69, muted: false)) }
-        for content in [Self.powerContent(PowerState(onAC: true, percent: percent, charging: true, charged: false)),
+        for content in [Self.powerContent(PowerState(onAC: true, percent: percent, charged: false)),
                         Self.lowPowerContent(true), Self.lowBatteryContent(10), Self.chargedContent()] {
             show(content)
         }
@@ -301,6 +365,13 @@ enum Audio {
         AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
     }
 
+    static func canMute(_ device: AudioObjectID) -> Bool {
+        var addr = address(kAudioDevicePropertyMute)
+        var settable: DarwinBoolean = false
+        return AudioObjectHasProperty(device, &addr)
+            && AudioObjectIsPropertySettable(device, &addr, &settable) == noErr && settable.boolValue
+    }
+
     static func isMuted(_ device: AudioObjectID) -> Bool {
         var addr = address(kAudioDevicePropertyMute)
         var value: UInt32 = 0
@@ -336,6 +407,15 @@ enum Brightness {
         return ids.prefix(Int(count)).first { CGDisplayIsBuiltin($0) != 0 && (canFn?($0) ?? true) }
     }
 
+    /// Bildschirm unter dem Mauszeiger.
+    static func pointerDisplay() -> CGDirectDisplayID? {
+        guard let point = CGEvent(source: nil)?.location else { return nil }
+        var id: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(point, 1, &id, &count) == .success, count > 0 else { return nil }
+        return id
+    }
+
     static func get(_ display: CGDirectDisplayID) -> Float? {
         var value: Float = 0
         return getFn?(display, &value) == 0 ? value : nil
@@ -348,10 +428,9 @@ enum Brightness {
 
 // MARK: - Akku (IOKit)
 
-struct PowerState: Equatable {
+struct PowerState {
     var onAC: Bool
     var percent: Int
-    var charging: Bool
     var charged: Bool
 
     static func read() -> PowerState? {
@@ -364,7 +443,6 @@ struct PowerState: Equatable {
             let max = max(d[kIOPSMaxCapacityKey] as? Int ?? 100, 1)
             return PowerState(onAC: (d[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue,
                               percent: Int((Double(current) / Double(max) * 100).rounded()),
-                              charging: d[kIOPSIsChargingKey] as? Bool ?? false,
                               charged: d[kIOPSIsChargedKey] as? Bool ?? false)
         }
         return nil

@@ -9,6 +9,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test
+        run: ./build.sh test
       - name: Build
         run: ./build.sh zip
       - uses: actions/upload-artifact@v4

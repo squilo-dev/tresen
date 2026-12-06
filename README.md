@@ -12,7 +12,7 @@ A small menu bar tool for macOS 27. It hides menu bar icons behind macOS's own `
 - **Notch displays.** Volume, brightness, power connected or disconnected, battery full, battery low and Low Power Mode briefly open the notch, with a symbol on the left and a bar or short text on the right. Tresen replaces macOS's own volume and brightness banner.
 - **Icon spacing.** Like Apple (16 pt), medium or tight, for the icons of other apps.
 - Launch at login, English and German (follows the system language).
-- No network access, no analytics. About 1,200 lines of Swift, built without Xcode.
+- No network access, no analytics. About 1,500 lines of Swift, built without Xcode.
 
 ## Requirements
 
@@ -29,6 +29,8 @@ A small menu bar tool for macOS 27. It hides menu bar icons behind macOS's own `
    If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/Tresen.app` in Terminal and open it again.
 4. Tresen shows a short guide and then asks for Accessibility access. That is only needed for volume and brightness (see [Permissions](#permissions-and-privacy)).
 
+After an update, Tresen asks for Accessibility once more: every version has a new signature, so the old permission no longer applies. If the volume keys still show macOS's banner, turn Tresen off and on again under System Settings → Privacy & Security → Accessibility.
+
 ### Build from source
 
 ```sh
@@ -37,16 +39,17 @@ git clone https://github.com/squilo-dev/tresen.git
 cd tresen
 ./build.sh install            # builds and copies to ~/Applications/Tresen.app
 open ~/Applications/Tresen.app
+./build.sh test               # optional: runs the checks in tests/
 ```
 
-A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signature, so macOS asks for Accessibility again after each rebuild.
+A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signature, so macOS asks for Accessibility again after each rebuild; `./build.sh install` removes the old entry for you.
 
 ## Usage
 
 - **Show hidden icons:** click `«`.
 - **Arrange icons:** while everything is shown, hold ⌘ and drag icons to the left (hidden) or right (visible) of the divider. New icons appear far left, so they start out hidden.
-- **Menu:** click the divider. It has: hide icons now, auto-hide delay (5 seconds to never), icon spacing, notch displays (each can be turned off, plus a preview), launch at login, how it works, and quit.
-- **Volume and brightness keys:** ⌥ + key opens System Settings as usual. ⌥⇧ + key changes in fine steps (1/64).
+- **Menu:** click the divider. It has: hide icons now, auto-hide delay (5 seconds to never), icon spacing, notch displays (each can be turned off, plus a preview), launch at login, how it works, and quit. If the divider isn't right of the notch, "Hide Icons Now" tells you how to move it there.
+- **Volume and brightness keys:** ⌥ + key opens System Settings as usual. ⌥⇧ + key changes in fine steps (1/64). With "Play feedback when volume is changed" turned on, Tresen plays the click like macOS; ⇧ + key turns it around for one press.
 
 ## Notch displays
 
@@ -60,11 +63,11 @@ A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signatu
 
 A new event waits until the current one is done. Volume and brightness replace whatever is showing right away. With Reduce Motion turned on (System Settings → Accessibility → Display), nothing is animated.
 
-Volume changes go through CoreAudio in 1/16 steps, like macOS. Brightness of the built-in display goes through DisplayServices, a private framework. Output devices without volume control and external displays stay with macOS.
+Volume changes go through CoreAudio in 1/16 steps, like macOS. Brightness of the built-in display goes through DisplayServices, a private framework. Output devices without volume control (or without mute, for the mute key) stay with macOS. The brightness keys change the built-in display while the pointer is on it; with the pointer on another display they go to macOS.
 
 ## Permissions and privacy
 
-- **Accessibility:** macOS 27 shows its own volume and brightness banner at the top right. So that it doesn't appear next to the notch display, Tresen catches the volume and brightness keys with an event tap and sets the values itself. The tap listens only to system-defined events (the media keys), not to normal typing. Without Accessibility, everything else works, and volume and brightness show macOS's banner. You can allow it later from the menu (Notch Displays).
+- **Accessibility:** macOS 27 shows its own volume and brightness banner at the top right. So that it doesn't appear next to the notch display, Tresen catches the volume and brightness keys with an event tap and sets the values itself. The tap listens only to system-defined events (the media keys), not to normal typing. Without Accessibility, everything else works, and volume and brightness show macOS's banner. You can allow it later from the menu (Notch Displays). With both volume and brightness displays turned off, Tresen removes the tap. Tresen is signed with the hardened runtime, so other programs can't load code into it to borrow the permission.
 - **Nothing leaves your Mac.** Tresen has no network code and collects nothing. Settings are stored in `~/Library/Preferences/local.tresen.plist`.
 - **Icon spacing** is a global setting for all apps. Tresen only changes it when you pick a spacing in the menu.
 
@@ -92,7 +95,7 @@ Besides the menu, a few values can be set with `defaults write local.tresen …`
 
 ## Scripting
 
-Tresen listens to the distributed notification `local.tresen.command`. The object is `show`, `hide`, `login` (turn on launch at login), `log` or `notch-demo` (all notch displays one after another). From Terminal:
+Tresen listens to the distributed notification `local.tresen.command`. The object is `show`, `hide`, `log` or `notch-demo` (all notch displays one after another). Any program can send these, so there is no command that changes a setting for good. From Terminal:
 
 ```sh
 echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
@@ -125,6 +128,7 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `Sources/Text.swift` | German and English texts |
 | `icon/make_icon.swift` | Draws the app icon (command in `build.sh`) |
 | `tools/docs/main.swift` | Renders the images in `docs/` from the app's own drawing code |
+| `tests/main.swift` | Checks for steps, battery rules, bounce and the display queue (`./build.sh test`) |
 
 Comments in the code are in German.
 
