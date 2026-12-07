@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 // Rechnet die Bilder fürs README offscreen aus NotchHUDView, auf einer nachgezeichneten Menüleiste.
 //
-//   swiftc -O Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Text.swift tools/docs/main.swift -o build/docs
+//   swiftc -O Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Rules.swift Sources/Text.swift tools/docs/main.swift -o build/docs
 //   build/docs overview docs/notch-displays.png -AppleLanguages "(en)"
 //   build/docs overview docs/notch-displays.de.png -AppleLanguages "(de)"
 //   build/docs gif docs/notch.gif -AppleLanguages "(en)"
@@ -12,17 +12,23 @@ let geo = NotchGeometry.current()!
 let panel = geo.panelFrame
 let scale: CGFloat = 2
 
-/// Nachgezeichnete Menüleiste: Verlauf wie ein Hintergrundbild, links zwei Menütitel, rechts leer,
-/// in der Mitte die Kamera-Notch. Die ist auf dem echten Bildschirm immer da; die Anzeige wächst nur seitlich aus ihr heraus.
+/// PNG ohne eXIf-Block: AppKit und ImageIO schreiben dort die Auflösung hinein, das Bild braucht ihn nicht.
+func withoutExif(_ png: Data) -> Data {
+    var out = Data(png.prefix(8)), i = 8
+    while i + 12 <= png.count {
+        let length = png[i..<i + 4].reduce(0) { $0 << 8 | Int($1) }
+        if png[i + 4..<i + 8] != Data("eXIf".utf8) { out += png[i..<i + 12 + length] }
+        i += 12 + length
+    }
+    return out
+}
+
+/// Nachgezeichnete Menüleiste: Verlauf wie ein Hintergrundbild, ohne Menütitel (die aufgeklappte
+/// Anzeige würde sie mitten im Wort abschneiden), in der Mitte die Kamera-Notch. Die ist auf dem echten Bildschirm immer da; die Anzeige wächst nur seitlich aus ihr heraus.
 func drawBar(_ size: NSSize) {
     NSGradient(colors: [NSColor(srgbRed: 0.09, green: 0.10, blue: 0.42, alpha: 1),
                         NSColor(srgbRed: 0.22, green: 0.11, blue: 0.47, alpha: 1)])!
         .draw(in: NSRect(origin: .zero, size: size), angle: 0)
-    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.menuBarFont(ofSize: 0), .foregroundColor: NSColor.white]
-    for (title, x) in [("Window", -38.0), ("Help", 31.0)] {
-        let s = (title as NSString).size(withAttributes: attrs)
-        (title as NSString).draw(at: NSPoint(x: x, y: (size.height - s.height) / 2), withAttributes: attrs)
-    }
     // Gleiche Form wie die zugeklappte Anzeige: unten runde Ecken (10 pt), oben bündig mit der Bildschirmkante.
     let notch = NSRect(x: (size.width - geo.notchWidth) / 2, y: 0, width: geo.notchWidth, height: size.height)
     let r = min(10, size.height / 2)
@@ -111,8 +117,8 @@ let groups: [(String, [(String, NotchContent)])] = [
         (tr("Netzteil angeschlossen", "Power connected"), SystemEvents.powerContent(ac)),
         (tr("Netzteil getrennt", "Power disconnected"), SystemEvents.powerContent(battery)),
         (tr("Akku voll", "Battery full"), SystemEvents.chargedContent()),
-        (tr("Akku unter 20 %", "Battery below 20%"), SystemEvents.lowBatteryContent(20)),
-        (tr("Akku unter 10 %", "Battery below 10%"), SystemEvents.lowBatteryContent(10)),
+        (tr("Akku bei 20 %", "Battery at 20%"), SystemEvents.lowBatteryContent(20)),
+        (tr("Akku bei 10 %", "Battery at 10%"), SystemEvents.lowBatteryContent(10)),
     ]),
     (tr("Stromsparmodus", "Low Power Mode"), [
         (tr("an", "on"), SystemEvents.lowPowerContent(true)),
@@ -154,5 +160,5 @@ for (title, items) in groups {
     }
 }
 NSGraphicsContext.restoreGraphicsState()
-try! out.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[2]))
+try! withoutExif(out.representation(using: .png, properties: [:])!).write(to: URL(fileURLWithPath: args[2]))
 print("ok", Int(width * scale), Int(height * scale))

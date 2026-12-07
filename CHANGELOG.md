@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.5.2 (2026-12-07)
+
+Fixes for hiding, the notch displays, scripting and the build.
+
+- On a display without a notch (lid closed at a monitor, or the divider on an external display), Tresen no longer tries to hide icons. Before, it could leave an empty gap or keep flickering. All icons stay visible there, and hiding resumes once the divider is back next to the notch, also with Auto-Hide set to Never, including when Tresen starts on such a display.
+- Auto-hide waits while the mouse is in the popover of a menu bar icon, so the icon doesn't move away under it.
+- With Auto-Hide on, if hiding gives up because the icons keep fitting, Tresen tries once more later with the same width: after five minutes, then less and less often, and after a display change or wake. Before, auto-hide stayed off until a restart.
+- Copies started at the same moment no longer quit each other, exactly one stays. The newest copy also wins when started directly from Terminal instead of the Finder. An older copy that doesn't quit within three seconds is ended.
+- "Like Apple" icon spacing also clears values that other tools left behind, including ones written without `-currentHost`. While such a value applies, the menu no longer ticks Like Apple. If the spacing can't be saved, Tresen says so.
+- A volume reading that isn't a valid number no longer turns into full volume. If the volume can't be read (for example while the output device changes), the keys go to macOS. If the device refuses a change, the notch shows the real level.
+- Holding and releasing a media key go the same way as pressing it, to Tresen or to macOS, even if ⌥ changes in between.
+- If the media keys can't be taken over although Accessibility is allowed, the Notch Displays menu says so.
+- `overflowMargin` only applies from 0 to 200 pt; other values can no longer break the divider.
+- Scripting: only `show`, `hide`, `toggle`, `log` and `notch-demo` do something, at most one every half second. Before, any other object toggled hiding. Commands also arrive after Tresen has shown a dialog, even when sent without `deliverImmediately`.
+- Setting the clock back no longer blocks scripting commands or the « reveal: Tresen measures short waits by the time since startup.
+- The debug log goes to the macOS log instead of a file.
+- English menu titles and dialogs follow the macOS style; the German Auto-Hide items start with a capital letter.
+- README images without mock menu titles, which the open notch cut off. The battery rows say "at 20%", matching when the warning appears.
+- Fewer wake-ups: the timers let macOS group them, without a notch display Tresen doesn't scan the window list, and if auto-hide can't hide right now it waits for the next interval instead of retrying every second.
+- Build: the GitHub workflow runs with read-only permissions and fixed action versions and doesn't keep its token on disk. The release zip no longer contains extended file attributes.
+- 103 checks instead of 19: mute and 0 %, "Charged" after replugging, media keys (also with ⌥ changing while a key is held), hiding rules, scripting commands, start order of copies.
+
 ## 1.5.1 (2026-12-06)
 
 Fixes from a review of the whole code for edge cases.

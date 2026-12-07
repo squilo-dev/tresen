@@ -42,11 +42,12 @@ case "${1:-}" in
     ;;
   test)
     swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
-      Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Text.swift tests/main.swift -o build/tests
+      Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Rules.swift Sources/Text.swift tests/main.swift -o build/tests
     build/tests
     ;;
   zip)
-    ditto -c -k --keepParent "$APP" "build/Tresen-$VERSION.zip"
+    # Ohne erweiterte Attribute und mit Zeiten in UTC.
+    TZ=UTC ditto -c -k --norsrc --noextattr --keepParent "$APP" "build/Tresen-$VERSION.zip"
     shasum -a 256 "build/Tresen-$VERSION.zip"
     ;;
 esac

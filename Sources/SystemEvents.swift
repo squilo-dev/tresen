@@ -20,10 +20,10 @@ enum NotchEventKind: String, CaseIterable {
         switch self {
         case .volume: tr("Lautstärke", "Volume")
         case .brightness: tr("Helligkeit", "Brightness")
-        case .power: tr("Strom angeschlossen / getrennt", "Power connected / disconnected")
-        case .charged: tr("Akku voll", "Battery full")
-        case .lowBattery: tr("Akku niedrig (20 % und 10 %)", "Battery low (20% and 10%)")
-        case .lowPowerMode: tr("Stromsparmodus an / aus", "Low Power Mode on / off")
+        case .power: tr("Strom angeschlossen / getrennt", "Power Connected / Disconnected")
+        case .charged: tr("Akku voll", "Battery Full")
+        case .lowBattery: tr("Akku niedrig (20 % und 10 %)", "Battery Low (20% and 10%)")
+        case .lowPowerMode: tr("Stromsparmodus an / aus", "Low Power Mode On / Off")
         }
     }
 }
@@ -34,22 +34,25 @@ final class SystemEvents {
 
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
-    private var watchTimer: Timer?
     private var lastPower: PowerState?
     private var chargedShown = false
     private var lastLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     private var brightnessTarget: Float?
     private var brightnessTimer: Timer?
+    private var keys = Rules.KeyFollow()
 
     /// Bedienungshilfen erlaubt (für die aktuelle Signatur).
     var hasKeyAccess: Bool { AXIsProcessTrusted() }
+
+    /// Erlaubt und gewünscht, aber macOS hat den Event Tap nicht angelegt (wird alle 2 s neu versucht).
+    var keysUnavailable: Bool { tap == nil && (isEnabled(.volume) || isEnabled(.brightness)) && AXIsProcessTrusted() }
 
     func start() {
         lastPower = PowerState.read()
         let context = Unmanaged.passUnretained(self).toOpaque()
         if let source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
-            Unmanaged<SystemEvents>.fromOpaque(context).takeUnretainedValue().powerChanged()
+            Unmanaged<SystemEvents>.fromOpaque(context).takeUnretainedValue().powerChanged(to: PowerState.read())
         }, context)?.takeRetainedValue() {
             // Auch während ein Tresen-Menü oder -Dialog offen ist.
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -60,8 +63,8 @@ final class SystemEvents {
         // macOS meldet nicht, wenn die Bedienungshilfen erteilt oder entzogen werden (auch nicht,
         // wenn sie nach einem Update nicht mehr gelten), also regelmäßig nachsehen.
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.updateTap() }
+        timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
-        watchTimer = timer
     }
 
     /// Systemdialog für die Bedienungshilfen zeigen.
@@ -117,58 +120,131 @@ final class SystemEvents {
             return pass
         }
         guard type.rawValue == 14, let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 else { return pass }
-        let key = (ns.data1 & 0xFFFF_0000) >> 16
-        let isDown = ((ns.data1 & 0xFF00) >> 8) == 0xA
-        let isRepeat = ns.data1 & 0x1 != 0
-        let flags = ns.modifierFlags
-        if flags.contains(.option) && !flags.contains(.shift) { return pass }
-        let fine = flags.contains(.option) && flags.contains(.shift)
-
-        switch key {
-        case 0, 1, 7: // lauter, leiser, stumm
-            // Geräte ohne regelbare Lautstärke (oder ohne Stummschalter) bleiben bei macOS.
-            guard isEnabled(.volume), let device = Audio.outputDevice(), Audio.canSetVolume(device),
-                  key != 7 || Audio.canMute(device) else { return pass }
-            // Stumm nicht per Tastenwiederholung hin- und herschalten.
-            if isDown && !(key == 7 && isRepeat) {
-                changeVolume(device, key: key, fine: fine, shift: flags.contains(.shift))
-            }
+        switch Self.route(data1: ns.data1, flags: ns.modifierFlags, keys: &keys) {
+        case .pass:
+            return pass
+        case .swallow:
             return nil
-        case 2, 3: // heller, dunkler
+        case .volume(let key, let fine, let shift):
+            var taken = false
+            // Geräte ohne regelbare Lautstärke (oder ohne Stummschalter) bleiben bei macOS,
+            // ebenso wenn der Stand gerade nicht lesbar ist.
+            if isEnabled(.volume), let device = Audio.outputDevice(), Audio.canSetVolume(device),
+               key != 7 || Audio.canMute(device) {
+                taken = changeVolume(device, key: key, fine: fine, shift: shift)
+            }
+            keys.pressed(key, taken: taken)
+            return taken ? nil : pass
+        case .brightness(let up, let fine):
+            var taken = false
             // Nur den eingebauten Bildschirm, und nur wenn der Zeiger auf ihm ist: Externe
             // Apple-Monitore regelt dann weiter macOS.
-            guard isEnabled(.brightness), let display = Brightness.builtinDisplay(),
-                  Brightness.pointerDisplay().map({ $0 == display }) ?? true,
-                  Brightness.get(display) != nil else { return pass }
-            if isDown { changeBrightness(display, up: key == 2, fine: fine) }
-            return nil
-        default:
-            return pass
+            if isEnabled(.brightness), let display = Brightness.builtinDisplay(),
+               Brightness.pointerDisplay().map({ $0 == display }) ?? true, Brightness.get(display) != nil {
+                changeBrightness(display, up: up, fine: fine)
+                taken = true
+            }
+            keys.pressed(up ? 2 : 3, taken: taken)
+            return taken ? nil : pass
         }
     }
 
-    private func changeVolume(_ device: AudioObjectID, key: Int, fine: Bool, shift: Bool) {
-        var volume = Audio.volume(device) ?? 0
+    /// Weg eines Medientasten-Ereignisses: Tresen soll etwas ändern, das Ereignis gehört zu einem
+    /// übernommenen Drücken (schlucken), oder es geht an macOS.
+    enum Route: Equatable {
+        case pass, swallow
+        case volume(key: Int, fine: Bool, shift: Bool)
+        case brightness(up: Bool, fine: Bool)
+    }
+
+    /// Wiederholungen und Loslassen folgen immer dem Drücken, auch wenn ⌥ inzwischen anders steht:
+    /// Nur nach einem von Tresen übernommenen Drücken ändert eine Wiederholung etwas, sonst geht
+    /// sie an macOS. Ein Drücken mit ⌥ geht an macOS und wird so vermerkt.
+    static func route(data1: Int, flags: NSEvent.ModifierFlags, keys: inout Rules.KeyFollow) -> Route {
+        let key = (data1 & 0xFFFF_0000) >> 16
+        guard [0, 1, 2, 3, 7].contains(key) else { return .pass }
+        let released = ((data1 & 0xFF00) >> 8) != 0xA
+        let repeating = data1 & 0x1 != 0
+        let media = mediaKey(data1: data1, flags: flags)
+        if released || repeating {
+            guard keys.follow(key, released: released) else { return .pass }
+            switch media {
+            case .volume(let key, true, let fine, let shift):
+                return .volume(key: key, fine: fine, shift: shift)
+            case .brightness(let up, true, let fine):
+                return .brightness(up: up, fine: fine)
+            default:
+                return .swallow
+            }
+        }
+        switch media {
+        case .volume(let key, true, let fine, let shift):
+            return .volume(key: key, fine: fine, shift: shift)
+        case .brightness(let up, true, let fine):
+            return .brightness(up: up, fine: fine)
+        default:
+            keys.pressed(key, taken: false)
+            return .pass
+        }
+    }
+
+    /// Was eine Medientaste auslöst, nur aus `data1` des Ereignisses und den Sondertasten.
+    enum MediaKey: Equatable {
+        /// An macOS weitergeben: ⌥ allein (öffnet die Einstellungen) und alle anderen Medientasten.
+        case toMacOS
+        /// `act`: jetzt ändern. Nicht beim Loslassen und nicht bei gehaltener Stummtaste.
+        case volume(key: Int, act: Bool, fine: Bool, shift: Bool)
+        case brightness(up: Bool, act: Bool, fine: Bool)
+    }
+
+    static func mediaKey(data1: Int, flags: NSEvent.ModifierFlags) -> MediaKey {
+        let key = (data1 & 0xFFFF_0000) >> 16
+        let isDown = ((data1 & 0xFF00) >> 8) == 0xA
+        let isRepeat = data1 & 0x1 != 0
+        if flags.contains(.option) && !flags.contains(.shift) { return .toMacOS }
+        let fine = flags.contains(.option) && flags.contains(.shift)
+        switch key {
+        case 0, 1, 7: // lauter, leiser, stumm
+            // Stumm nicht per Tastenwiederholung hin- und herschalten.
+            return .volume(key: key, act: isDown && !(key == 7 && isRepeat), fine: fine, shift: flags.contains(.shift))
+        case 2, 3: // heller, dunkler
+            return .brightness(up: key == 2, act: isDown, fine: fine)
+        default:
+            return .toMacOS
+        }
+    }
+
+    /// Gibt false zurück, wenn der Stand nicht lesbar ist (etwa weil das Gerät gerade wechselt).
+    /// Dann übernimmt macOS die Taste.
+    private func changeVolume(_ device: AudioObjectID, key: Int, fine: Bool, shift: Bool) -> Bool {
+        guard var volume = Audio.volume(device) else { return false }
         var muted = Audio.isMuted(device)
         let before = (volume, muted)
+        var applied = true
         switch key {
         case 7:
             muted.toggle()
-            Audio.setMuted(device, muted)
+            applied = Audio.setMuted(device, muted)
         case 0:
-            if muted { muted = false; Audio.setMuted(device, false) }
+            if muted { muted = false; applied = Audio.setMuted(device, false) }
             volume = Self.nextLevel(volume, up: true, fine: fine)
-            Audio.setVolume(device, volume)
+            applied = Audio.setVolume(device, volume) && applied
         default:
             volume = Self.nextLevel(volume, up: false, fine: fine)
-            Audio.setVolume(device, volume)
+            applied = Audio.setVolume(device, volume)
+        }
+        if !applied {
+            // Das Gerät hat abgelehnt (z. B. exklusiv von einer anderen App belegt): echten Stand zeigen.
+            volume = Audio.volume(device) ?? before.0
+            muted = Audio.isMuted(device)
         }
         show(Self.volumeContent(Double(volume), muted: muted, previous: Double(before.0), wasMuted: before.1))
         // Wie macOS: Klick bei „Feedback bei Lautstärkeänderung“, ⇧ kehrt es für diesen Druck um.
-        if key != 7, !muted, Self.playsFeedback != (shift && !fine) {
+        if applied, key != 7, !muted, Self.playsFeedback != (shift && !fine) {
             Self.feedbackSound?.stop()
             Self.feedbackSound?.play()
         }
+        return true
     }
 
     private static let feedbackSound = NSSound(
@@ -209,7 +285,9 @@ final class SystemEvents {
     /// krumme Werte rasten dabei ein.
     static func nextLevel(_ value: Float, up: Bool, fine: Bool) -> Float {
         let steps: Float = fine ? 64 : 16
-        return max(0, min(1, ((value * steps).rounded() + (up ? 1 : -1)) / steps))
+        // Ungültige Werte wie 0 behandeln: min(1, NaN) ergäbe sonst 100 %.
+        let current = value.isFinite ? max(0, min(1, value)) : 0
+        return max(0, min(1, ((current * steps).rounded() + (up ? 1 : -1)) / steps))
     }
 
     // MARK: Strom und Akku
@@ -229,8 +307,9 @@ final class SystemEvents {
         return kinds
     }
 
-    private func powerChanged() {
-        guard let new = PowerState.read() else { return }
+    /// Neuer Akkustand: aus IOKit, in den Prüfungen von Hand.
+    func powerChanged(to new: PowerState?) {
+        guard let new else { return }
         guard let old = lastPower else { lastPower = new; return }
         lastPower = new
         if new.onAC != old.onAC { chargedShown = false }
@@ -356,13 +435,16 @@ enum Audio {
         var addr = address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
         var value: Float32 = 0
         var size = UInt32(MemoryLayout<Float32>.size)
-        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr ? value : nil
+        // Manche Treiber liefern Unsinn (NaN, unendlich): dann gilt der Stand als nicht lesbar.
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr, value.isFinite else { return nil }
+        return max(0, min(1, value))
     }
 
-    static func setVolume(_ device: AudioObjectID, _ value: Float) {
+    @discardableResult
+    static func setVolume(_ device: AudioObjectID, _ value: Float) -> Bool {
         var addr = address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
         var v = Float32(value)
-        AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v)
+        return AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v) == noErr
     }
 
     static func canMute(_ device: AudioObjectID) -> Bool {
@@ -379,11 +461,12 @@ enum Audio {
         return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr && value != 0
     }
 
-    static func setMuted(_ device: AudioObjectID, _ muted: Bool) {
+    @discardableResult
+    static func setMuted(_ device: AudioObjectID, _ muted: Bool) -> Bool {
         var addr = address(kAudioDevicePropertyMute)
-        guard AudioObjectHasProperty(device, &addr) else { return }
+        guard AudioObjectHasProperty(device, &addr) else { return false }
         var value: UInt32 = muted ? 1 : 0
-        AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
+        return AudioObjectSetPropertyData(device, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
     }
 }
 
@@ -418,11 +501,26 @@ enum Brightness {
 
     static func get(_ display: CGDirectDisplayID) -> Float? {
         var value: Float = 0
-        return getFn?(display, &value) == 0 ? value : nil
+        guard getFn?(display, &value) == 0, value.isFinite else { return nil }
+        return max(0, min(1, value))
     }
 
     static func set(_ display: CGDirectDisplayID, _ value: Float) {
         _ = setFn?(display, max(0, min(1, value)))
+    }
+}
+
+// MARK: - Startzeit von Prozessen
+
+enum Processes {
+    /// Startzeit laut Kernel. Anders als `launchDate` gibt es sie auch für Kopien, die nicht über
+    /// LaunchServices gestartet wurden (etwa direkt aus dem Terminal). nil, wenn es den Prozess nicht gibt.
+    static func started(pid: pid_t) -> Date? {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard pid > 0, sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000)
     }
 }
 

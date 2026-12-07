@@ -12,12 +12,12 @@ A small menu bar tool for macOS 27. It hides menu bar icons behind macOS's own `
 - **Notch displays.** Volume, brightness, power connected or disconnected, battery full, battery low and Low Power Mode briefly open the notch, with a symbol on the left and a bar or short text on the right. Tresen replaces macOS's own volume and brightness banner.
 - **Icon spacing.** Like Apple (16 pt), medium or tight, for the icons of other apps.
 - Launch at login, English and German (follows the system language).
-- No network access, no analytics. About 1,500 lines of Swift, built without Xcode.
+- No network access, no analytics. About 1,800 lines of Swift, built without Xcode.
 
 ## Requirements
 
 - macOS 27 or later. Tested on 27.2.1.
-- A Mac with Apple silicon. Tresen is made for MacBooks with a notch. Without a notch it uses the middle of the screen as the limit; that is untested.
+- A Mac with Apple silicon. Tresen is made for MacBooks with a notch and hides icons only on the built-in display. On a display without a notch, all icons stay visible, and the notch displays appear at the top middle of the main display (untested).
 
 ## Install
 
@@ -58,7 +58,7 @@ A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signatu
 - Volume and mute, brightness: a bar that glides to the new value, also while you hold the key. Mute fades it out. At 0% or 100% it bounces gently past its end.
 - Power connected (green bolt and charge) or disconnected (battery and charge).
 - Battery full: “Charged”.
-- Battery low: on battery, when the charge drops below 20% and 10%, in red.
+- Battery low: on battery, when the charge drops to 20% and to 10%, in red.
 - Low Power Mode on or off.
 
 A new event waits until the current one is done. Volume and brightness replace whatever is showing right away. With Reduce Motion turned on (System Settings → Accessibility → Display), nothing is animated.
@@ -77,11 +77,11 @@ On macOS 27, `MenuBarAgent` manages the menu bar. Icons that don't fit right of 
 
 - **Hidden:** the placeholder is a little wider than the free space up to the notch. It no longer fits, so macOS puts it, and every icon left of it, behind `«`. The `«` then sits right next to the visible icons.
 - **Click on `«`:** macOS opens its row, and the placeholder shows up in it. Tresen notices and shrinks to a thin divider. Now the hidden icons have room and slide into the menu bar.
-- **Auto-hide:** after the set time without the mouse in the menu bar (and with no menu open), Tresen widens again.
+- **Auto-hide:** after the set time without the mouse in the menu bar (with no menu open and the mouse not in the popover of a menu bar icon), Tresen widens again. If the icons still fit after several tries, Tresen leaves them visible and tries once more later with the same width: after five minutes, then less and less often (at most once an hour), and after a display change or wake.
 
 The old trick of blowing the divider up to 10,000 pt no longer works on macOS 27: macOS then puts only that one icon in the overflow and leaves the rest visible.
 
-**Spacing:** Apps read the global values `NSStatusItemSpacing` and `NSStatusItemSelectionPadding` (ByHost) when they start, and an icon is as wide as its image plus that value. Like Apple removes both values (AppKit then uses 16), medium sets 8 and tight sets 3. An app picks up a change when it restarts, so logging out and back in is easiest. Apple's own icons (Wi-Fi, Bluetooth, battery, Control Center, clock) are laid out by MenuBarAgent with a fixed 16 pt gap that no setting changes.
+**Spacing:** Apps read the global values `NSStatusItemSpacing` and `NSStatusItemSelectionPadding` when they start (ByHost first, otherwise values written without `-currentHost`), and an icon is as wide as its image plus that value. Like Apple removes both values in both places (AppKit then uses 16), medium sets 8 and tight sets 3. An app picks up a change when it restarts, so logging out and back in is easiest. Apple's own icons (Wi-Fi, Bluetooth, battery, Control Center, clock) are laid out by MenuBarAgent with a fixed 16 pt gap that no setting changes.
 
 ## Settings
 
@@ -90,12 +90,12 @@ Besides the menu, a few values can be set with `defaults write local.tresen …`
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `autoHideSeconds` | 10 | Seconds until icons are hidden again, 0 = never (also in the menu) |
-| `overflowMargin` | 12 | How many points the placeholder is wider than the free space. If it still fits, Tresen adds 20 pt steps on its own. |
-| `debug` | false | Writes every state change to `~/Library/Logs/Tresen.log` |
+| `overflowMargin` | 12 | How many points the placeholder is wider than the free space (0 to 200). If it still fits, Tresen adds 20 pt steps on its own. |
+| `debug` | false | Writes every state change to the macOS log: `log stream --predicate 'subsystem == "local.tresen"'` or Console |
 
 ## Scripting
 
-Tresen listens to the distributed notification `local.tresen.command`. The object is `show`, `hide`, `log` or `notch-demo` (all notch displays one after another). Any program can send these, so there is no command that changes a setting for good. From Terminal:
+Tresen listens to the distributed notification `local.tresen.command`. The object is `show`, `hide`, `toggle`, `log` or `notch-demo` (all notch displays one after another); anything else is ignored. Any program can send these, so there is no command that changes a setting for good, and Tresen takes at most one command every half second. From Terminal:
 
 ```sh
 echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
@@ -111,7 +111,7 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 
 ## Limitations
 
-- Tested only on a MacBook Air with a notch, built-in display, macOS 27.2.1. External displays are untested.
+- Tested only on a MacBook Air with a notch, built-in display, macOS 27.2.1. External displays are untested; while the divider sits on a display without a notch, Tresen shows everything.
 - When you click `«`, macOS's reveal animation is visible for a moment before the icons sit in the menu bar.
 - If not all hidden icons fit right of the notch, the rest stays behind `«`.
 - No “always hidden” section and no search.
@@ -125,10 +125,11 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `Sources/main.swift` | Hiding logic, menu, spacing |
 | `Sources/NotchHUD.swift` | Notch window, springs and drawing |
 | `Sources/SystemEvents.swift` | Media keys, volume, brightness, power and battery events |
+| `Sources/Rules.swift` | Decisions without system access, so the tests can check them |
 | `Sources/Text.swift` | German and English texts |
 | `icon/make_icon.swift` | Draws the app icon (command in `build.sh`) |
 | `tools/docs/main.swift` | Renders the images in `docs/` from the app's own drawing code |
-| `tests/main.swift` | Checks for steps, battery rules, bounce and the display queue (`./build.sh test`) |
+| `tests/main.swift` | Checks for steps, battery rules, bounce, media keys, hiding rules and the display queue (`./build.sh test`) |
 
 Comments in the code are in German.
 

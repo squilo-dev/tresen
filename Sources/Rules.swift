@@ -1,0 +1,97 @@
+// Entscheidungen ohne Systemzugriff, damit tests/main.swift sie prüfen kann.
+
+import CoreGraphics
+import Foundation
+
+enum Rules {
+    /// Ist die andere Kopie älter als diese? Starten zwei gleichzeitig, darf nur die ältere
+    /// beendet werden, sonst beenden sie sich gegenseitig. Gleichstand: kleinere Prozessnummer.
+    /// Ohne Startzeit (Prozess schon beendet) gilt eine Kopie als die älteste, damit die
+    /// Reihenfolge auch bei mehr als zwei Kopien eindeutig ist.
+    static func isOlder(_ launch: Date?, pid: Int32, than myLaunch: Date?, myPid: Int32) -> Bool {
+        let launch = launch ?? .distantPast, myLaunch = myLaunch ?? .distantPast
+        return launch != myLaunch ? launch < myLaunch : pid < myPid
+    }
+
+    /// Steuerbefehl über „local.tresen.command“: nur bekannte Befehle, höchstens einer pro halbe
+    /// Sekunde (jedes Programm kann senden). Zeiten in Sekunden seit dem Systemstart. nil = ignorieren.
+    static func command(_ object: Any?, last: TimeInterval, now: TimeInterval) -> String? {
+        guard let command = object as? String, ["hide", "show", "toggle", "log", "notch-demo"].contains(command),
+              now - last >= 0.5 else { return nil }
+        return command
+    }
+
+    /// Welcher Abstand gerade global gilt, aus den Werten von NSStatusItemSpacing und
+    /// NSStatusItemSelectionPadding: 16 (wie Apple), wenn beide fehlen, sonst der gemeinsame
+    /// Wert. nil bei fremden oder ungleichen Werten: Dann hat kein Eintrag ein Häkchen, und
+    /// jede Wahl im Menü schreibt beide Werte neu.
+    static func spacingPoints(spacing: Any?, padding: Any?) -> Int? {
+        if spacing == nil && padding == nil { return 16 }
+        guard let spacing = spacing as? Int, let padding = padding as? Int, spacing == padding else { return nil }
+        return spacing
+    }
+
+    /// Dasselbe aus beiden globalen Bereichen. `read(key, anyHost)` liefert den Wert für diesen Mac
+    /// (`defaults -currentHost write -g`) oder mit anyHost den allgemeinen (`defaults write -g`).
+    /// Wie bei AppKit gilt der Wert für diesen Mac vor dem allgemeinen.
+    static func spacingPoints(read: (_ key: String, _ anyHost: Bool) -> Any?) -> Int? {
+        func value(_ key: String) -> Any? { read(key, false) ?? read(key, true) }
+        return spacingPoints(spacing: value("NSStatusItemSpacing"), padding: value("NSStatusItemSelectionPadding"))
+    }
+
+    /// Breite des Platzhalters beim Verstecken: einen Tick breiter als der freie Platz, nie breiter
+    /// als der ganze Platz rechts der Notch (`room - 1`) und nie unter 1 pt (-1 und -2 sind bei
+    /// NSStatusItem Sonderwerte). Der Rand aus den Einstellungen gilt nur von 0 bis 200 pt.
+    static func hiddenLength(free: CGFloat, margin: Double, extra: CGFloat, room: CGFloat) -> CGFloat {
+        max(1, min(free + validMargin(margin) + extra, room - 1).rounded())
+    }
+
+    /// Begrenzt schon `room - 1` die Breite? Dann ändert mehr Zusatzbreite nichts mehr.
+    static func isCapped(free: CGFloat, margin: Double, extra: CGFloat, room: CGFloat) -> Bool {
+        free + validMargin(margin) + extra >= room - 1
+    }
+
+    private static func validMargin(_ margin: Double) -> CGFloat {
+        margin.isFinite ? CGFloat(max(0, min(200, margin))) : 12
+    }
+
+    /// Pause nach dem Aufgeben: 5 Minuten, nach jedem weiteren vergeblichen Versuch doppelt so lang,
+    /// höchstens eine Stunde.
+    static func retryPause(failures: Int) -> TimeInterval {
+        min(3600, 300 * pow(2, Double(max(0, failures - 1))))
+    }
+
+    /// Loslassen folgt dem Drücken: Hat Tresen das Drücken einer Taste übernommen, bleiben ihre
+    /// Wiederholungen und ihr Loslassen bei Tresen, sonst gehen sie an macOS.
+    struct KeyFollow {
+        private var taken: Set<Int> = []
+
+        mutating func pressed(_ key: Int, taken didTake: Bool) {
+            if didTake { taken.insert(key) } else { taken.remove(key) }
+        }
+
+        /// Gehört diese Wiederholung oder dieses Loslassen zu einem übernommenen Drücken?
+        mutating func follow(_ key: Int, released: Bool) -> Bool {
+            defer { if released { taken.remove(key) } }
+            return taken.contains(key)
+        }
+    }
+
+    /// Liegt der Punkt in einem Fenster einer anderen App, das über normalen Fenstern direkt
+    /// unter der Menüleiste hängt, etwa dem Popover eines Menüleisten-Icons? Koordinaten wie
+    /// bei CGWindowListCopyWindowInfo (Ursprung oben links des Hauptbildschirms); `screen` ist
+    /// der Bildschirm des Punkts, `menuBarHeight` die Höhe seiner Menüleiste.
+    static func pointIsInMenuBarPanel(_ point: CGPoint, screen: CGRect, menuBarHeight: CGFloat,
+                                      windows: [[String: Any]], me: Int) -> Bool {
+        windows.contains { info in
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer > 0,
+                  (info[kCGWindowOwnerPID as String] as? Int) != me,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+            // Oben an der Menüleiste und kein bildschirmbreites Overlay (sonst würde nie versteckt).
+            return rect.contains(point) && rect.minY <= screen.minY + menuBarHeight + 40
+                && rect.width < screen.width * 0.8
+        }
+    }
+}

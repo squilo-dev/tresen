@@ -19,6 +19,7 @@
 // weg; macOS legt dann nur das breite Icon selbst in den Überlauf.
 
 import AppKit
+import os
 import ServiceManagement
 
 private let spacerName = "tresen.separator"
@@ -32,11 +33,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var idleSeconds = 0.0
     /// Beim ersten Start offen bleiben, bis der Nutzer selbst versteckt.
     private var holdOpen = false
+    /// Nach dem Aufgeben erst später wieder automatisch verstecken (oder nach Bildschirmwechsel/Aufwachen).
+    private var pausedUntil: TimeInterval?
+    /// Vergebliche Versuche seit dem letzten echten Verstecken; jede Pause wird doppelt so lang.
+    private var failedRetries = 0
+    /// Begrenzte schon der ganze Platz rechts der Notch die letzte Breite? Dann hilft mehr nichts.
+    private var lastHideCapped = false
+    private var lastCommand = -TimeInterval.infinity
     /// Nach einem Bildschirmwechsel wieder verstecken, sobald Maus und Menüs weg sind.
     private var rehidePending = false
     /// Seit wann der Platzhalter im Überlauf liegt (also wirklich versteckt ist).
-    private var hiddenSince: Date?
-    private var lastHide = Date.distantPast
+    private var hiddenSince: TimeInterval?
+    private var lastHide = -TimeInterval.infinity
+    /// Zeit für alle Abstände oben: Sekunden seit dem Systemstart. Läuft nicht rückwärts, wenn
+    /// jemand die Uhr verstellt (mit `Date()` blieben Befehle und das Aufklappen per « so lange hängen).
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Zusatzbreite, falls der Platzhalter trotz Messung noch rechts hineinpasst.
     private var extra: CGFloat = 0
     private let defaults = UserDefaults.standard
@@ -50,10 +61,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Nur eine Kopie: Die neueste gewinnt (z. B. nach einem Update aus dem Download-Ordner).
+        // Nur ältere beenden, sonst beenden sich zwei gleichzeitig gestartete gegenseitig.
+        // Startzeit vom Kernel: `launchDate` fehlt bei Kopien, die nicht über LaunchServices starten.
         if let id = Bundle.main.bundleIdentifier {
+            let me = NSRunningApplication.current, myPid = ProcessInfo.processInfo.processIdentifier
+            let myStart = Processes.started(pid: myPid)
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: id)
-            where other != NSRunningApplication.current {
+            where other != me && Rules.isOlder(Processes.started(pid: other.processIdentifier), pid: other.processIdentifier,
+                                               than: myStart, myPid: myPid) {
                 other.terminate()
+                // Hängt die alte Kopie (z. B. an einem offenen Dialog), nach drei Sekunden hart beenden.
+                afterDelay(3) { if !other.isTerminated { other.forceTerminate() } }
             }
         }
         var initial: [String: Any] = ["autoHideSeconds": 10.0, "overflowMargin": 12.0]
@@ -87,7 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            guard let self, self.mode == .hidden else { return }
+            guard let self else { return }
+            self.pausedUntil = nil
+            guard self.mode == .hidden else { return }
             self.rehidePending = true
             self.show()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -98,25 +118,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // Fernsteuerung für Skripte und Kurzbefehle: Distributed Notification
-        // "local.tresen.command" mit Objekt "hide", "show", "log" oder "notch-demo". Jedes Programm
-        // kann das senden, deshalb hier nichts, was dauerhaft etwas ändert.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.pausedUntil = nil }
+
+        // Fernsteuerung für Skripte und Kurzbefehle (siehe command(_:)). Sofort zustellen: Sonst hält
+        // macOS die Befehle zurück, sobald Tresen einmal aktiv war (etwa für einen Dialog).
         DistributedNotificationCenter.default().addObserver(
-            forName: .init("local.tresen.command"), object: nil, queue: .main
-        ) { [weak self] note in
-            guard let self else { return }
-            switch note.object as? String {
-            case "hide": self.hide()
-            case "show": self.show()
-            case "log": self.logState("log")
-            case "notch-demo": self.events.demo()
-            default: if self.mode == .hidden { self.show() } else { self.hide() }
-            }
-        }
+            self, selector: #selector(command(_:)), name: .init("local.tresen.command"), object: nil,
+            suspensionBehavior: .deliverImmediately)
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.tick()
         }
+        timer?.tolerance = 0.2
 
         if !defaults.bool(forKey: "onboarded") {
             defaults.set(true, forKey: "onboarded")
@@ -129,8 +144,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } else {
             show()
-            // Kurz warten, bis die Leiste den Strich platziert hat, dann messen und verstecken.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.hide() }
+            // Kurz warten, bis die Leiste den Strich platziert hat, dann messen und verstecken. Steht der
+            // Strich auf einem Bildschirm ohne Notch (zugeklappt am Monitor), holt tick() das nach, sobald
+            // er wieder neben der Notch steht, auch wenn automatisches Verstecken aus ist.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, !self.hide(), !self.spacerIsOnNotchScreen() else { return }
+                self.rehidePending = true
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.askAccessibilityOnce() }
         }
     }
@@ -138,46 +158,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Abstände der Icons
 
     /// Abstand zwischen den Menüleisten-Icons anderer Apps. AppKit liest die
-    /// globalen (ByHost) Werte NSStatusItemSpacing und NSStatusItemSelectionPadding
-    /// beim Start jeder App; ein Icon ist so breit wie sein Bild plus dieser Wert.
+    /// globalen Werte NSStatusItemSpacing und NSStatusItemSelectionPadding (zuerst
+    /// ByHost, sonst ohne -currentHost geschriebene) beim Start jeder App; ein Icon ist
+    /// so breit wie sein Bild plus dieser Wert.
     /// Apples eigene Symbole (WLAN, Akku, Uhr …) setzt MenuBarAgent unter macOS 27
     /// mit fest eingebauten 16 pt Abstand. Ohne beide Werte nimmt AppKit ebenfalls
     /// 16; „Wie Apple“ entfernt beide Werte, dann stehen alle Icons gleich weit.
     /// Tresen ändert die Werte nur, wenn im Menü ein Abstand gewählt wird.
-    private enum Spacing: String { case tight, medium, system }
+    private enum Spacing: Int { case tight = 3, medium = 8, system = 16 }
 
-    /// Was gerade global gilt; nil bei einem fremden Wert (dann kein Häkchen).
+    /// Was gerade global gilt; nil bei fremden Werten (dann kein Häkchen, und „Wie Apple“ räumt auf).
     private var spacing: Spacing? {
-        let current = CFPreferencesCopyValue("NSStatusItemSpacing" as CFString, kCFPreferencesAnyApplication,
-                                             kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) as? Int
-        switch current {
-        case nil: return .system
-        case 8: return .medium
-        case 3: return .tight
-        default: return nil
-        }
+        Rules.spacingPoints { key, anyHost in
+            CFPreferencesCopyValue(key as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser,
+                                   anyHost ? kCFPreferencesAnyHost : kCFPreferencesCurrentHost)
+        }.flatMap(Spacing.init(rawValue:))
     }
 
-    private func applySpacing(_ spacing: Spacing) {
-        let value: CFNumber? = switch spacing {
-        case .tight: 3 as CFNumber
-        case .medium: 8 as CFNumber
-        case .system: nil
-        }
+    /// Gibt false zurück, wenn macOS die Werte nicht gespeichert hat.
+    private func applySpacing(_ spacing: Spacing) -> Bool {
+        // „Wie Apple“ entfernt beide Werte, auch ohne -currentHost geschriebene (AppKit nimmt dann 16).
+        let value: CFNumber? = spacing == .system ? nil : spacing.rawValue as CFNumber
         for key in ["NSStatusItemSpacing", "NSStatusItemSelectionPadding"] {
             CFPreferencesSetValue(key as CFString, value, kCFPreferencesAnyApplication,
                                   kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+            if spacing == .system {
+                CFPreferencesSetValue(key as CFString, nil, kCFPreferencesAnyApplication,
+                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            }
         }
-        CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+        let savedHere = CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+        let savedAll = spacing != .system
+            || CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        return savedHere && savedAll
     }
 
     @objc private func setSpacing(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let new = Spacing(rawValue: raw), new != spacing else { return }
-        applySpacing(new)
+        guard let raw = sender.representedObject as? Int, let new = Spacing(rawValue: raw), new != spacing else { return }
         let alert = NSAlert()
-        alert.messageText = tr("Abstand geändert", "Spacing changed")
-        alert.informativeText = tr("Jede App übernimmt den neuen Abstand erst beim nächsten Start. Am einfachsten: einmal ab- und wieder anmelden.",
-                                   "Each app picks up the new spacing the next time it starts. Easiest: log out and back in.")
+        if applySpacing(new) {
+            alert.messageText = tr("Abstand geändert", "Spacing Changed")
+            alert.informativeText = tr("Jede App übernimmt den neuen Abstand erst beim nächsten Start. Am einfachsten: einmal ab- und wieder anmelden.",
+                                       "Each app picks up the new spacing the next time it starts. Easiest: log out and back in.")
+        } else {
+            alert.messageText = tr("Der Abstand konnte nicht gespeichert werden.", "The spacing couldn’t be saved.")
+            alert.informativeText = tr("macOS hat die Einstellung nicht übernommen. Bitte noch einmal versuchen.",
+                                       "macOS didn’t accept the setting. Please try again.")
+        }
         NSApp.activate()
         alert.runModal()
     }
@@ -244,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func hide() -> Bool {
         holdOpen = false
         guard let window = spacer.button?.window, let screen = window.screen ?? NSScreen.main else { return false }
+        // Ohne Notch fehlt die Grenze, an der macOS die Icons in den Überlauf legt.
+        guard screen.auxiliaryTopRightArea != nil else { return false }
         // Messen geht nur, solange der Platzhalter rechts in der Leiste steht.
         let frame = window.frame
         guard window.occlusionState.contains(.visible), !isInRevealRow(frame, on: screen) else { return false }
@@ -253,21 +282,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let room = screen.frame.maxX - leftLimit(on: screen)
         mode = .hidden
         rehidePending = false
+        pausedUntil = nil
         hiddenSince = nil
-        lastHide = Date()
+        lastHide = now
         spacer.button?.image = nil
         spacer.button?.toolTip = nil
-        spacer.length = min(free + defaults.double(forKey: "overflowMargin") + extra, room - 1).rounded()
+        let margin = defaults.double(forKey: "overflowMargin")
+        spacer.length = Rules.hiddenLength(free: free, margin: margin, extra: extra, room: room)
+        lastHideCapped = Rules.isCapped(free: free, margin: margin, extra: extra, room: room)
         logState("hide")
         return true
     }
 
     /// Wird bei jeder Fensteränderung des Platzhalters und jede Sekunde aufgerufen.
+    /// Distributed Notification "local.tresen.command" mit Objekt "hide", "show", "toggle", "log"
+    /// oder "notch-demo". Jedes Programm kann das senden, deshalb hier nichts, was dauerhaft etwas
+    /// ändert, und höchstens ein Befehl pro halbe Sekunde.
+    @objc private func command(_ note: Notification) {
+        guard let command = Rules.command(note.object, last: lastCommand, now: now) else { return }
+        lastCommand = now
+        switch command {
+        case "hide": hide()
+        case "show": show()
+        case "toggle": if mode == .hidden { show() } else { hide() }
+        case "log": logState("log")
+        default: events.demo()
+        }
+    }
+
     private func check() {
         guard mode == .hidden, let window = spacer.button?.window,
               let screen = window.screen ?? NSScreen.main else { return }
         guard window.occlusionState.contains(.visible) else {
-            if hiddenSince == nil { hiddenSince = Date() }
+            if hiddenSince == nil {
+                hiddenSince = now
+                failedRetries = 0
+            }
+            return
+        }
+        // Steht der Strich jetzt auf einem Bildschirm ohne Notch (z. B. die aktive Menüleiste ist
+        // auf einen Monitor gewechselt): alles zeigen, bis er wieder neben der Notch steht.
+        guard screen.auxiliaryTopRightArea != nil else {
+            logState("ohne Notch")
+            extra = 0
+            rehidePending = true
+            show()
             return
         }
         let fitsRightOfNotch = window.frame.minX >= leftLimit(on: screen) - 1
@@ -276,18 +335,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // darin (oder mitten in der Einblend-Animation). Nur reagieren, wenn er
             // vorher wirklich versteckt war; direkt nach dem eigenen Verstecken kann
             // macOS seine Reihe noch offen haben (sonst Endlosschleife).
-            if let since = hiddenSince, Date().timeIntervalSince(since) > 0.6 {
+            if let since = hiddenSince, now - since > 0.6 {
                 logState("reveal erkannt")
                 extra = 0
                 show()
             }
-        } else if Date().timeIntervalSince(lastHide) > 0.5 {
-            guard extra < 400 else {
-                // Hilft alles nicht: sichtbar lassen statt jede Sekunde neu zu versuchen.
+        } else if now - lastHide > 0.5 {
+            guard extra < 400, !lastHideCapped else {
+                // Hilft alles nicht: sichtbar lassen und später einmal mit derselben Breite neu
+                // versuchen (erst nach 5 Minuten, dann immer seltener, oder nach Bildschirmwechsel
+                // und Aufwachen), statt jedes Mal wieder bei 0 anzufangen und zu flackern.
                 logState("gebe auf")
-                extra = 0
+                failedRetries += 1
                 show()
-                holdOpen = true
+                pausedUntil = now + Rules.retryPause(failures: failedRetries)
                 return
             }
             // Passt trotz Messung rechts hinein (z. B. ist ein sichtbares Icon
@@ -301,18 +362,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func tick() {
         check()
-        if rehidePending, mode == .shown, !mouseIsInMenuBar(), !aMenuIsOpen() {
+        // Ohne Notch-Bildschirm kann nicht versteckt werden: dann auch die Fensterliste nicht abfragen.
+        guard spacerIsOnNotchScreen() else { return }
+        if rehidePending, mode == .shown, !mouseIsInMenuBar(), !aMenuIsOpen(), !mouseIsInMenuBarPanel() {
             hide()
             return
         }
-        guard mode == .shown, !holdOpen, autoHideSeconds > 0 else { return }
-        // Nicht verstecken, solange die Maus in der Menüleiste ist oder ein Menü offen steht.
-        if mouseIsInMenuBar() || aMenuIsOpen() {
+        guard mode == .shown, !holdOpen, autoHideSeconds > 0, pausedUntil.map({ now >= $0 }) ?? true else { return }
+        // Nicht verstecken, solange die Maus in der Menüleiste oder im Popover eines Icons ist
+        // oder ein Menü offen steht: Sonst rückt das Icon weg, an dem das Popover hängt.
+        if mouseIsInMenuBar() || aMenuIsOpen() || mouseIsInMenuBarPanel() {
             idleSeconds = 0
             return
         }
         idleSeconds += 1
-        if idleSeconds >= autoHideSeconds { hide() }
+        // Geht es gerade nicht (z. B. steht der Strich hinter «), erst nach der nächsten Wartezeit
+        // wieder versuchen statt jede Sekunde.
+        if idleSeconds >= autoHideSeconds, !hide() { idleSeconds = 0 }
+    }
+
+    private func spacerIsOnNotchScreen() -> Bool {
+        (spacer.button?.window?.screen ?? NSScreen.main)?.auxiliaryTopRightArea != nil
     }
 
     /// Rechter Rand der Notch. Über die Breiten gerechnet (die Flächen liegen an den
@@ -335,6 +405,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return mouse.y >= screen.frame.maxY - barHeight - 2
     }
 
+    /// Maus in einem Fenster, das ein Menüleisten-Icon geöffnet hat (Popover oder Panel).
+    private func mouseIsInMenuBarPanel() -> Bool {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }),
+              let primary = NSScreen.screens.first,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return false }
+        // Die Fensterliste rechnet von oben links des Hauptbildschirms, AppKit von unten links.
+        let top = primary.frame.maxY
+        let frame = CGRect(x: screen.frame.minX, y: top - screen.frame.maxY,
+                           width: screen.frame.width, height: screen.frame.height)
+        let barHeight = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
+        return Rules.pointIsInMenuBarPanel(CGPoint(x: mouse.x, y: top - mouse.y), screen: frame,
+                                           menuBarHeight: barHeight, windows: list, me: Int(getpid()))
+    }
+
     private func aMenuIsOpen() -> Bool {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
@@ -344,25 +430,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private static let log = Logger(subsystem: "local.tresen", category: "state")
+
+    /// Ins macOS-Log (Konsole), nur mit `defaults write local.tresen debug -bool true`.
     private func logState(_ event: String) {
         guard defaults.bool(forKey: "debug"), let window = spacer.button?.window else { return }
         let line = String(format: "%@ mode=%@ length=%.0f extra=%.0f frame=%@ occl=%d", event,
                           mode == .hidden ? "hidden" : "shown", spacer.length, extra,
                           NSStringFromRect(window.frame), window.occlusionState.contains(.visible) ? 1 : 0)
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Tresen.log")
-        let text = "\(Date()) \(line)\n"
-        // Nicht endlos wachsen lassen.
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 2_000_000 {
-            try? FileManager.default.removeItem(at: url)
-        }
-        if let h = try? FileHandle(forWritingTo: url) {
-            // Die werfende Variante: Die alte write(_:) beendet die App bei vollem Laufwerk.
-            _ = try? h.seekToEnd()
-            try? h.write(contentsOf: Data(text.utf8))
-            try? h.close()
-        } else {
-            try? text.write(to: url, atomically: true, encoding: .utf8)
-        }
+        Self.log.notice("\(line, privacy: .public)")
     }
 
     // MARK: - Menü
@@ -378,9 +454,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let autoHide = NSMenuItem(title: tr("Automatisch verstecken", "Auto-Hide"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        for (title, seconds) in [(tr("nach 5 Sekunden", "After 5 Seconds"), 5.0), (tr("nach 10 Sekunden", "After 10 Seconds"), 10),
-                               (tr("nach 30 Sekunden", "After 30 Seconds"), 30), (tr("nach 1 Minute", "After 1 Minute"), 60),
-                               (tr("nie", "Never"), 0)] {
+        for (title, seconds) in [(tr("Nach 5 Sekunden", "After 5 Seconds"), 5.0), (tr("Nach 10 Sekunden", "After 10 Seconds"), 10),
+                               (tr("Nach 30 Sekunden", "After 30 Seconds"), 30), (tr("Nach 1 Minute", "After 1 Minute"), 60),
+                               (tr("Nie", "Never"), 0)] {
             let entry = NSMenuItem(title: title, action: #selector(setAutoHide(_:)), keyEquivalent: "")
             entry.target = self
             entry.representedObject = seconds
@@ -402,7 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         spacingMenu.addItem(.separator())
         let note = NSMenuItem(title: tr("Apples Symbole (WLAN, Akku, Uhr …) haben immer 16 pt",
-                                     "Apple’s icons (Wi-Fi, battery, clock …) always use 16 pt"), action: nil, keyEquivalent: "")
+                                     "Apple’s icons (Wi-Fi, battery, clock and more) always use 16 pt"), action: nil, keyEquivalent: "")
         note.isEnabled = false
         spacingMenu.addItem(note)
         spacingItem.submenu = spacingMenu
@@ -420,10 +496,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notchMenu.addItem(.separator())
         if !events.hasKeyAccess {
             let allow = NSMenuItem(title: tr("Für Lautstärke und Helligkeit: Bedienungshilfen erlauben …",
-                                      "Allow Accessibility for Volume and Brightness …"),
+                                      "Allow Accessibility for Volume and Brightness…"),
                                    action: #selector(allowAccessibility), keyEquivalent: "")
             allow.target = self
             notchMenu.addItem(allow)
+        } else if events.keysUnavailable {
+            let hint = NSMenuItem(title: tr("Medientasten nicht verfügbar (Tresen neu starten)",
+                                         "Media Keys Unavailable (Restart Tresen)"), action: nil, keyEquivalent: "")
+            hint.isEnabled = false
+            notchMenu.addItem(hint)
         }
         let preview = NSMenuItem(title: tr("Vorschau zeigen", "Show Preview"), action: #selector(notchPreview), keyEquivalent: "")
         preview.target = self
@@ -440,7 +521,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(login)
 
-        let help = NSMenuItem(title: tr("So funktioniert’s …", "How It Works …"), action: #selector(showHelp), keyEquivalent: "")
+        let help = NSMenuItem(title: tr("So funktioniert’s …", "How It Works…"), action: #selector(showHelp), keyEquivalent: "")
         help.target = self
         menu.addItem(help)
         menu.addItem(.separator())
@@ -471,7 +552,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Installation steht er oft ganz links, also selbst hinter «.
     private func explainCannotHide() {
         let alert = NSAlert()
-        alert.messageText = tr("Der Strich steht nicht rechts neben der Notch", "The divider isn’t right of the notch")
+        if let screen = spacer.button?.window?.screen, screen.auxiliaryTopRightArea == nil {
+            alert.messageText = tr("Hier gibt es keine Notch.", "This display has no notch.")
+            alert.informativeText = tr("Tresen versteckt Icons nur auf dem eingebauten Bildschirm mit Notch. Auf anderen Bildschirmen bleiben alle Icons sichtbar.",
+                                       "Tresen only hides icons on a built-in display with a notch. On other displays, all icons stay visible.")
+            NSApp.activate()
+            alert.runModal()
+            return
+        }
+        alert.messageText = tr("Der Strich steht nicht rechts neben der Notch.", "The divider isn’t right of the notch.")
         alert.informativeText = tr("Tresen kann nur verstecken, wenn der Strich rechts neben der Notch in der Menüleiste steht. Auf « klicken und den Strich mit gedrückter ⌘-Taste nach rechts neben die Notch ziehen.",
                                    "Tresen can only hide icons while the divider sits in the menu bar right of the notch. Click «, then hold ⌘ and drag the divider to the right of the notch.")
         NSApp.activate()
@@ -481,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func setAutoHide(_ sender: NSMenuItem) {
         autoHideSeconds = (sender.representedObject as? Double) ?? 10
         idleSeconds = 0
+        pausedUntil = nil
     }
 
     @objc private func toggleLoginItem() {
@@ -497,7 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             let alert = NSAlert()
-            alert.messageText = tr("Anmeldeobjekt konnte nicht geändert werden", "Couldn’t change the login item")
+            alert.messageText = tr("Das Anmeldeobjekt konnte nicht geändert werden.", "The login item couldn’t be changed.")
             alert.informativeText = error.localizedDescription
             NSApp.activate()
             alert.runModal()

@@ -12,12 +12,12 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
 - **Notch-Anzeigen.** Bei Lautstärke, Helligkeit, Strom an oder ab, vollem oder niedrigem Akku und Stromsparmodus geht die Notch kurz auf: links ein Symbol, rechts ein Balken oder ein kurzer Text. Apples eigenes Banner für Lautstärke und Helligkeit ersetzt Tresen.
 - **Abstand der Icons.** Wie Apple (16 pt), mittel oder eng, für die Icons anderer Apps.
 - Start beim Anmelden, Deutsch und Englisch (folgt der Systemsprache).
-- Kein Netzwerkzugriff, keine Statistik. Rund 1.500 Zeilen Swift, ohne Xcode gebaut.
+- Kein Netzwerkzugriff, keine Statistik. Rund 1.800 Zeilen Swift, ohne Xcode gebaut.
 
 ## Voraussetzungen
 
 - macOS 27 oder neuer, getestet auf 27.2.1.
-- Ein Mac mit Apple-Chip. Gemacht für MacBooks mit Notch. Ohne Notch nimmt Tresen die Bildschirmmitte als Grenze; das ist nicht getestet.
+- Ein Mac mit Apple-Chip. Gemacht für MacBooks mit Notch, versteckt wird nur auf dem eingebauten Bildschirm. Auf einem Bildschirm ohne Notch bleiben alle Icons sichtbar, die Notch-Anzeigen erscheinen dann oben in der Mitte des Hauptbildschirms (nicht getestet).
 
 ## Installieren
 
@@ -58,7 +58,7 @@ Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt e
 - Lautstärke und Stumm, Helligkeit: ein Balken, der zum neuen Wert gleitet, auch beim Halten der Taste. Stumm blendet ihn ab. Bei 0 % oder 100 % federt er sanft über sein Ende hinaus.
 - Netzteil angeschlossen (grüner Blitz und Akkustand) oder getrennt (Akku und Akkustand).
 - Akku voll: „Geladen“.
-- Akku niedrig: ohne Netzteil beim Unterschreiten von 20 % und 10 %, rot.
+- Akku niedrig: ohne Netzteil, wenn der Akku auf 20 % und auf 10 % fällt, rot.
 - Stromsparmodus an oder aus.
 
 Ein neues Ereignis wartet, bis das laufende fertig ist. Lautstärke und Helligkeit verdrängen alles andere sofort. Mit „Bewegung reduzieren“ (Systemeinstellungen → Bedienungshilfen → Anzeige) gibt es keine Animation.
@@ -77,11 +77,11 @@ Unter macOS 27 verwaltet `MenuBarAgent` die Menüleiste. Icons, die rechts neben
 
 - **Versteckt:** Der Platzhalter ist einen Tick breiter als der freie Platz bis zur Notch. Er passt nicht mehr hin, also legt macOS ihn und alle Icons links davon hinter `«`. Das `«` steht damit direkt neben den sichtbaren Icons.
 - **Klick auf `«`:** macOS klappt seine Reihe auf, der Platzhalter taucht darin auf. Tresen merkt das und schrumpft auf einen schmalen Strich. Dann haben die versteckten Icons Platz und gleiten rechts in die Leiste.
-- **Automatisch verstecken:** Nach der eingestellten Zeit ohne Maus in der Menüleiste (und ohne offenes Menü) wird der Platzhalter wieder breit.
+- **Automatisch verstecken:** Nach der eingestellten Zeit ohne Maus in der Menüleiste (ohne offenes Menü und ohne Maus im Popover eines Menüleisten-Icons) wird der Platzhalter wieder breit. Passen die Icons nach mehreren Versuchen immer noch hinein, lässt Tresen sie sichtbar und versucht es später einmal mit derselben Breite: nach fünf Minuten, dann immer seltener (höchstens einmal pro Stunde), und nach einem Bildschirmwechsel oder dem Aufwachen.
 
 Der alte Trick, den Trenner auf 10.000 pt aufzublasen, geht unter macOS 27 nicht mehr: macOS legt dann nur dieses eine Icon in den Überlauf, der Rest bleibt sichtbar.
 
-**Abstand:** Apps lesen die globalen Werte `NSStatusItemSpacing` und `NSStatusItemSelectionPadding` (ByHost) beim Start. Ein Icon ist so breit wie sein Bild plus dieser Wert. „Wie Apple“ entfernt beide Werte (AppKit nimmt dann 16), „Mittel“ setzt 8, „Eng“ 3. Eine App übernimmt die Änderung bei ihrem nächsten Start, am einfachsten also ab- und wieder anmelden. Apples eigene Symbole (WLAN, Bluetooth, Akku, Kontrollzentrum, Uhr) setzt MenuBarAgent mit fest eingebauten 16 pt Abstand, daran ändert keine Einstellung etwas.
+**Abstand:** Apps lesen die globalen Werte `NSStatusItemSpacing` und `NSStatusItemSelectionPadding` beim Start (zuerst ByHost, sonst ohne `-currentHost` geschriebene). Ein Icon ist so breit wie sein Bild plus dieser Wert. „Wie Apple“ entfernt beide Werte an beiden Stellen (AppKit nimmt dann 16), „Mittel“ setzt 8, „Eng“ 3. Eine App übernimmt die Änderung bei ihrem nächsten Start, am einfachsten also ab- und wieder anmelden. Apples eigene Symbole (WLAN, Bluetooth, Akku, Kontrollzentrum, Uhr) setzt MenuBarAgent mit fest eingebauten 16 pt Abstand, daran ändert keine Einstellung etwas.
 
 ## Stellschrauben
 
@@ -90,12 +90,12 @@ Neben dem Menü lassen sich ein paar Werte mit `defaults write local.tresen …`
 | Schlüssel | Standard | Bedeutung |
 | --- | --- | --- |
 | `autoHideSeconds` | 10 | Sekunden bis zum erneuten Verstecken, 0 = nie (auch im Menü) |
-| `overflowMargin` | 12 | So viele pt ist der Platzhalter breiter als der freie Platz. Passt er trotzdem noch hinein, legt Tresen selbst in 20-pt-Schritten nach. |
-| `debug` | false | Schreibt jeden Zustandswechsel nach `~/Library/Logs/Tresen.log` |
+| `overflowMargin` | 12 | So viele pt ist der Platzhalter breiter als der freie Platz (0 bis 200). Passt er trotzdem noch hinein, legt Tresen selbst in 20-pt-Schritten nach. |
+| `debug` | false | Schreibt jeden Zustandswechsel ins macOS-Log: `log stream --predicate 'subsystem == "local.tresen"'` oder Konsole |
 
 ## Skripte
 
-Tresen hört auf die Distributed Notification `local.tresen.command`. Objekt ist `show`, `hide`, `log` oder `notch-demo` (alle Notch-Anzeigen nacheinander). Jedes Programm kann sie senden, deshalb gibt es keinen Befehl, der eine Einstellung dauerhaft ändert. Aus dem Terminal:
+Tresen hört auf die Distributed Notification `local.tresen.command`. Objekt ist `show`, `hide`, `toggle`, `log` oder `notch-demo` (alle Notch-Anzeigen nacheinander), alles andere wird ignoriert. Jedes Programm kann sie senden, deshalb gibt es keinen Befehl, der eine Einstellung dauerhaft ändert, und Tresen nimmt höchstens einen Befehl pro halbe Sekunde an. Aus dem Terminal:
 
 ```sh
 echo 'import Foundation; DistributedNotificationCenter.default().postNotificationName(.init("local.tresen.command"), object: "show", deliverImmediately: true)' | swift -
@@ -111,7 +111,7 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 
 ## Grenzen
 
-- Getestet nur auf einem MacBook Air mit Notch, eingebautem Bildschirm, macOS 27.2.1. Externe Monitore sind nicht ausprobiert.
+- Getestet nur auf einem MacBook Air mit Notch, eingebautem Bildschirm, macOS 27.2.1. Externe Monitore sind nicht ausprobiert; solange der Strich auf einem Bildschirm ohne Notch steht, zeigt Tresen alles.
 - Beim Klick auf `«` sieht man kurz die Einblend-Animation von macOS, bevor die Icons in der Leiste stehen.
 - Passen nicht alle versteckten Icons rechts neben die Notch, bleibt der Rest hinter `«`.
 - Kein „immer versteckt“-Bereich und keine Suche.
@@ -125,10 +125,11 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `Sources/main.swift` | Verstecken, Menü, Abstand |
 | `Sources/NotchHUD.swift` | Notch-Fenster, Federn und Zeichnen |
 | `Sources/SystemEvents.swift` | Medientasten, Lautstärke, Helligkeit, Strom- und Akku-Ereignisse |
+| `Sources/Rules.swift` | Entscheidungen ohne Systemzugriff, damit die Tests sie prüfen können |
 | `Sources/Text.swift` | Deutsche und englische Texte |
 | `icon/make_icon.swift` | Zeichnet das App-Icon (Befehl steht in `build.sh`) |
 | `tools/docs/main.swift` | Rechnet die Bilder in `docs/` mit dem Zeichencode der App |
-| `tests/main.swift` | Prüfungen für Schritte, Akku-Regeln, Anschlag-Feder und Warteschlange (`./build.sh test`) |
+| `tests/main.swift` | Prüfungen für Schritte, Akku-Regeln, Anschlag-Feder, Medientasten, Versteck-Regeln und Warteschlange (`./build.sh test`) |
 
 ## Lizenz
 
