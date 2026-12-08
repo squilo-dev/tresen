@@ -77,21 +77,55 @@ enum Rules {
         }
     }
 
-    /// Liegt der Punkt in einem Fenster einer anderen App, das über normalen Fenstern direkt
-    /// unter der Menüleiste hängt, etwa dem Popover eines Menüleisten-Icons? Koordinaten wie
-    /// bei CGWindowListCopyWindowInfo (Ursprung oben links des Hauptbildschirms); `screen` ist
-    /// der Bildschirm des Punkts, `menuBarHeight` die Höhe seiner Menüleiste.
-    static func pointIsInMenuBarPanel(_ point: CGPoint, screen: CGRect, menuBarHeight: CGFloat,
-                                      windows: [[String: Any]], me: Int) -> Bool {
-        windows.contains { info in
+    /// Fenster anderer Apps, die über normalen Fenstern direkt unter der Menüleiste hängen, etwa
+    /// das Popover eines Menüleisten-Icons. Koordinaten wie bei CGWindowListCopyWindowInfo
+    /// (Ursprung oben links des Hauptbildschirms); `screen` ist der Bildschirm, `menuBarHeight`
+    /// die Höhe seiner Menüleiste.
+    static func menuBarPanels(screen: CGRect, menuBarHeight: CGFloat, windows: [[String: Any]], me: Int) -> [CGRect] {
+        windows.compactMap { info in
             guard let layer = info[kCGWindowLayer as String] as? Int, layer > 0,
                   (info[kCGWindowOwnerPID as String] as? Int) != me,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
-            // Oben an der Menüleiste und kein bildschirmbreites Overlay (sonst würde nie versteckt).
-            return rect.contains(point) && rect.minY <= screen.minY + menuBarHeight + 40
-                && rect.width < screen.width * 0.8
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+            // Oben an der Menüleiste dieses Bildschirms und kein bildschirmbreites Overlay
+            // (sonst würde nie versteckt).
+            guard rect.intersects(screen), rect.minY <= screen.minY + menuBarHeight + 40,
+                  rect.width < screen.width * 0.8 else { return nil }
+            return rect
+        }
+    }
+
+    /// Liegt der Punkt in einem solchen Fenster? `screen` ist der Bildschirm des Punkts.
+    static func pointIsInMenuBarPanel(_ point: CGPoint, screen: CGRect, menuBarHeight: CGFloat,
+                                      windows: [[String: Any]], me: Int) -> Bool {
+        menuBarPanels(screen: screen, menuBarHeight: menuBarHeight, windows: windows, me: me)
+            .contains { $0.contains(point) }
+    }
+
+    /// Zustand von macOS' Reihe links der Notch, gelesen an der Kennung des «-Knopfs
+    /// (MenuBarAgent, über die Bedienungshilfen). nil: Knopf nicht gefunden oder unbekannt.
+    enum RowState { case open, closed }
+
+    static func macOSRow(identifier: String?) -> RowState? {
+        switch identifier {
+        case "menu-bar-overflow-indicator-expanded": .open
+        case "menu-bar-overflow-indicator": .closed
+        default: nil
+        }
+    }
+
+    /// Hat macOS seine Reihe selbst geschlossen? Nach einem Klick auf « steht sie offen, und
+    /// macOS schließt sie, sobald etwas anderes benutzt wird. Zählt nur, wenn sie seit dem
+    /// Zeigen offen war; ein unlesbarer Zustand (nil) ändert nichts.
+    struct RowFollow {
+        private var sawOpen = false
+
+        mutating func closedByMacOS(_ row: RowState?) -> Bool {
+            if row == .open { sawOpen = true }
+            guard sawOpen, row == .closed else { return false }
+            sawOpen = false
+            return true
         }
     }
 }

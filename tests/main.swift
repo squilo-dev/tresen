@@ -313,6 +313,28 @@ check(inPanel(CGPoint(x: 1200, y: 200), [window(CGRect(x: 1100, y: 70, width: 30
 check(Rules.pointIsInMenuBarPanel(CGPoint(x: 1200, y: 1300), screen: CGRect(x: 0, y: 1080, width: 1470, height: 956),
                                   menuBarHeight: 37, windows: [window(CGRect(x: 1100, y: 1123, width: 300, height: 400))], me: 7),
       "Popover auf einem Bildschirm, der nicht oben links liegt")
+func panels(_ windows: [[String: Any]]) -> [CGRect] {
+    Rules.menuBarPanels(screen: screenRect, menuBarHeight: 37, windows: windows, me: 7)
+}
+check(panels([window(popover)]) == [popover], "offenes Popover zählt auch ohne Maus darin")
+check(panels([window(screenRect), window(popover, layer: 0), window(popover, pid: 7)]).isEmpty,
+      "ohne Popover: Overlay, App-Fenster und eigenes Fenster zählen nicht")
+check(panels([window(CGRect(x: 1600, y: 37, width: 300, height: 400))]).isEmpty, "Popover auf einem anderen Bildschirm zählt hier nicht")
+
+// MARK: macOS' Reihe links der Notch
+
+check(Rules.macOSRow(identifier: "menu-bar-overflow-indicator-expanded") == .open
+      && Rules.macOSRow(identifier: "menu-bar-overflow-indicator") == .closed
+      && Rules.macOSRow(identifier: nil) == nil && Rules.macOSRow(identifier: "") == nil,
+      "Zustand der Reihe aus der Kennung des «-Knopfs")
+var follow = Rules.RowFollow()
+check(!follow.closedByMacOS(.closed), "zu, ohne vorher offen gewesen zu sein: nichts tun")
+check(!follow.closedByMacOS(.open) && !follow.closedByMacOS(nil) && !follow.closedByMacOS(.open),
+      "offen und unlesbar: nichts tun")
+check(follow.closedByMacOS(.closed), "macOS hat die Reihe geschlossen")
+check(!follow.closedByMacOS(.closed), "nur einmal pro Öffnen")
+follow = Rules.RowFollow()
+check(!follow.closedByMacOS(nil) && !follow.closedByMacOS(.closed), "Knopf weg, dann zu: nichts tun")
 
 // MARK: Notch-Warteschlange
 

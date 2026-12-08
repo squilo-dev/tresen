@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3 (2026-12-08)
+
+Fixes for showing hidden icons with `«` when not all of them fit right of the notch.
+
+- After a click on `«`, auto-hide left the icons in macOS's row left of the notch, on top of the app menus, until you clicked the arrows yourself. Tresen now closes macOS's row when it hides, so the icons go behind `«` again. This uses Accessibility; without it, nothing changes.
+- When macOS closes its row by itself (for example because a menu opened), Tresen now hides the right side too, as soon as no menu or popover is open and the mouse is out of the menu bar. Before, it waited for the full Auto-Hide time.
+- 112 checks.
+
 ## 1.5.2 (2026-12-07)
 
 Fixes for hiding, the notch displays, scripting and the build.

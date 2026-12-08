@@ -12,7 +12,7 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
 - **Notch-Anzeigen.** Bei Lautstärke, Helligkeit, Strom an oder ab, vollem oder niedrigem Akku und Stromsparmodus geht die Notch kurz auf: links ein Symbol, rechts ein Balken oder ein kurzer Text. Apples eigenes Banner für Lautstärke und Helligkeit ersetzt Tresen.
 - **Abstand der Icons.** Wie Apple (16 pt), mittel oder eng, für die Icons anderer Apps.
 - Start beim Anmelden, Deutsch und Englisch (folgt der Systemsprache).
-- Kein Netzwerkzugriff, keine Statistik. Rund 1.800 Zeilen Swift, ohne Xcode gebaut.
+- Kein Netzwerkzugriff, keine Statistik. Rund 1.900 Zeilen Swift, ohne Xcode gebaut.
 
 ## Voraussetzungen
 
@@ -27,7 +27,7 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
 2. `Tresen.app` in den Programme-Ordner ziehen.
 3. Öffnen. Beim ersten Mal blockiert macOS die App, weil sie nicht notarisiert ist (dafür bräuchte es ein bezahltes Apple-Entwicklerkonto). Unter Systemeinstellungen → Datenschutz & Sicherheit nach unten scrollen und bei der Meldung zu Tresen auf **Dennoch öffnen** klicken.
    Meldet macOS, die App sei beschädigt: im Terminal `xattr -dr com.apple.quarantine /Applications/Tresen.app` ausführen und erneut öffnen.
-4. Tresen zeigt eine kurze Anleitung und fragt dann nach den Bedienungshilfen. Die braucht es nur für Lautstärke und Helligkeit (siehe [Rechte](#rechte-und-datenschutz)).
+4. Tresen zeigt eine kurze Anleitung und fragt dann nach den Bedienungshilfen. Die braucht es für Lautstärke und Helligkeit und zum Schließen von macOS' Reihe neben der Notch (siehe [Rechte](#rechte-und-datenschutz)).
 
 Nach einem Update fragt Tresen noch einmal nach den Bedienungshilfen: Jede Version hat eine neue Signatur, die alte Erlaubnis gilt dann nicht mehr. Kommt bei den Lautstärketasten trotzdem Apples Banner, Tresen unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen aus- und wieder einschalten.
 
@@ -67,7 +67,7 @@ Die Lautstärke stellt Tresen über CoreAudio in Sechzehntelschritten ein wie ma
 
 ## Rechte und Datenschutz
 
-- **Bedienungshilfen:** macOS 27 zeigt für Lautstärke und Helligkeit ein eigenes Banner oben rechts. Damit es nicht zusätzlich zur Notch erscheint, fängt Tresen die Lautstärke- und Helligkeitstasten mit einem Event Tap ab und stellt die Werte selbst ein. Der Tap hört nur auf systemdefinierte Ereignisse (die Medientasten), nicht auf normales Tippen. Ohne die Erlaubnis funktioniert alles andere, bei Lautstärke und Helligkeit kommt dann Apples Banner. Erlauben lässt es sich später im Menü (Notch-Anzeigen). Sind Lautstärke- und Helligkeitsanzeige beide aus, entfernt Tresen den Tap. Tresen ist mit gehärteter Laufzeit signiert, andere Programme können also keinen Code einschleusen, um die Erlaubnis mitzunutzen.
+- **Bedienungshilfen:** macOS 27 zeigt für Lautstärke und Helligkeit ein eigenes Banner oben rechts. Damit es nicht zusätzlich zur Notch erscheint, fängt Tresen die Lautstärke- und Helligkeitstasten mit einem Event Tap ab und stellt die Werte selbst ein. Der Tap hört nur auf systemdefinierte Ereignisse (die Medientasten), nicht auf normales Tippen. Außerdem liest Tresen darüber, ob macOS' Reihe links der Notch offen ist, und schließt sie beim Verstecken (siehe [Wie es funktioniert](#wie-es-funktioniert)). Ohne die Erlaubnis funktioniert alles andere: Bei Lautstärke und Helligkeit kommt Apples Banner, und nach einem Klick auf `«` muss man macOS' Reihe unter Umständen selbst schließen. Erlauben lässt es sich später im Menü (Notch-Anzeigen). Sind Lautstärke- und Helligkeitsanzeige beide aus, entfernt Tresen den Tap. Tresen ist mit gehärteter Laufzeit signiert, andere Programme können also keinen Code einschleusen, um die Erlaubnis mitzunutzen.
 - **Nichts verlässt den Mac.** Tresen hat keinen Netzwerk-Code und sammelt nichts. Die Einstellungen liegen in `~/Library/Preferences/local.tresen.plist`.
 - **Abstand der Icons** ist eine globale Einstellung für alle Apps. Tresen ändert sie nur, wenn im Menü ein Abstand gewählt wird.
 
@@ -76,8 +76,9 @@ Die Lautstärke stellt Tresen über CoreAudio in Sechzehntelschritten ein wie ma
 Unter macOS 27 verwaltet `MenuBarAgent` die Menüleiste. Icons, die rechts neben der Notch keinen Platz finden, legt es hinter sein `«` („Ausgeblendete Menüleistenobjekte einblenden“). Tresen nutzt das mit einem einzigen eigenen Icon, einem Platzhalter direkt neben den sichtbaren Icons:
 
 - **Versteckt:** Der Platzhalter ist einen Tick breiter als der freie Platz bis zur Notch. Er passt nicht mehr hin, also legt macOS ihn und alle Icons links davon hinter `«`. Das `«` steht damit direkt neben den sichtbaren Icons.
-- **Klick auf `«`:** macOS klappt seine Reihe auf, der Platzhalter taucht darin auf. Tresen merkt das und schrumpft auf einen schmalen Strich. Dann haben die versteckten Icons Platz und gleiten rechts in die Leiste.
+- **Klick auf `«`:** macOS klappt seine Reihe auf, der Platzhalter taucht darin auf. Tresen merkt das und schrumpft auf einen schmalen Strich. Dann haben die versteckten Icons Platz und gleiten rechts in die Leiste. Was dort immer noch nicht hinpasst, bleibt in macOS' Reihe links der Notch.
 - **Automatisch verstecken:** Nach der eingestellten Zeit ohne Maus in der Menüleiste (ohne offenes Menü und ohne Maus im Popover eines Menüleisten-Icons) wird der Platzhalter wieder breit. Passen die Icons nach mehreren Versuchen immer noch hinein, lässt Tresen sie sichtbar und versucht es später einmal mit derselben Breite: nach fünf Minuten, dann immer seltener (höchstens einmal pro Stunde), und nach einem Bildschirmwechsel oder dem Aufwachen.
+- **macOS' Reihe:** Versteckt Tresen wieder, schließt es auch macOS' Reihe, damit die Icons hinter `«` landen und nicht darin. Schließt macOS seine Reihe zuerst (etwa weil ein Menü aufging), versteckt Tresen, sobald kein Menü und kein Popover mehr offen ist und die Maus die Menüleiste verlassen hat, ohne die eingestellte Zeit abzuwarten.
 
 Der alte Trick, den Trenner auf 10.000 pt aufzublasen, geht unter macOS 27 nicht mehr: macOS legt dann nur dieses eine Icon in den Überlauf, der Rest bleibt sichtbar.
 

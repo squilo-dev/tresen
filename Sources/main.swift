@@ -11,6 +11,8 @@
 //   Tresen merkt das und schrumpft sofort auf einen schmalen Strich. Dann haben
 //   die versteckten Icons wieder Platz und erscheinen rechts in der Leiste.
 // Nach ein paar Sekunden ohne Maus in der Menüleiste wird wieder versteckt.
+//   Steht macOS' Reihe dann noch offen (weil nicht alles rechts hinpasste), schließt
+//   Tresen sie mit; schließt macOS sie zuerst, versteckt Tresen gleich mit.
 //
 // Sortieren: wenn alles gezeigt wird, Icons mit ⌘ links (versteckt) oder
 // rechts (sichtbar) vom Strich ablegen.
@@ -45,6 +47,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Seit wann der Platzhalter im Überlauf liegt (also wirklich versteckt ist).
     private var hiddenSince: TimeInterval?
     private var lastHide = -TimeInterval.infinity
+    /// Folgt macOS' Reihe links der Notch: Schließt macOS sie selbst, versteckt Tresen mit.
+    private var rowFollow = Rules.RowFollow()
+    private var rowClosed = false
     /// Zeit für alle Abstände oben: Sekunden seit dem Systemstart. Läuft nicht rückwärts, wenn
     /// jemand die Uhr verstellt (mit `Date()` blieben Befehle und das Aufklappen per « so lange hängen).
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -263,6 +268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         spacer.button?.toolTip = tr("Tresen: Icons links vom Strich werden versteckt (Klick: Menü)",
                                      "Tresen: icons left of the divider are hidden (click for menu)")
         spacer.length = NSStatusItem.variableLength
+        rowFollow = Rules.RowFollow()
+        rowClosed = false
         logState("show")
     }
 
@@ -285,6 +292,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pausedUntil = nil
         hiddenSince = nil
         lastHide = now
+        rowFollow = Rules.RowFollow()
+        rowClosed = false
+        // Steht macOS' Reihe noch offen (nach einem Klick auf «), zuerst schließen. Sonst landen
+        // der Strich und die Icons darin links der Notch statt hinter «.
+        if MacOSRow.close() { logState("Reihe geschlossen") }
         spacer.button?.image = nil
         spacer.button?.toolTip = nil
         let margin = defaults.double(forKey: "overflowMargin")
@@ -339,6 +351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 logState("reveal erkannt")
                 extra = 0
                 show()
+            } else if hiddenSince == nil, MacOSRow.close() {
+                // Seit dem Verstecken nie hinter «, sondern gleich in macOS' offener Reihe gelandet.
+                logState("Reihe geschlossen")
             }
         } else if now - lastHide > 0.5 {
             guard extra < 400, !lastHideCapped else {
@@ -369,6 +384,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard mode == .shown, !holdOpen, autoHideSeconds > 0, pausedUntil.map({ now >= $0 }) ?? true else { return }
+        // Hat macOS seine Reihe links der Notch selbst geschlossen (etwa weil ein Menü aufging),
+        // auch die rechte Seite verstecken, sobald nichts mehr benutzt wird, statt erst nach der
+        // ganzen Wartezeit.
+        if rowFollow.closedByMacOS(MacOSRow.state) {
+            rowClosed = true
+            logState("Reihe von macOS geschlossen")
+        }
         // Nicht verstecken, solange die Maus in der Menüleiste oder im Popover eines Icons ist
         // oder ein Menü offen steht: Sonst rückt das Icon weg, an dem das Popover hängt.
         if mouseIsInMenuBar() || aMenuIsOpen() || mouseIsInMenuBarPanel() {
@@ -376,9 +398,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         idleSeconds += 1
+        // Vorzeitig nur, wenn auch kein Popover eines Icons mehr offen ist, selbst ohne Maus darin.
+        let followRow = rowClosed && !aMenuBarPanelIsOpen()
         // Geht es gerade nicht (z. B. steht der Strich hinter «), erst nach der nächsten Wartezeit
         // wieder versuchen statt jede Sekunde.
-        if idleSeconds >= autoHideSeconds, !hide() { idleSeconds = 0 }
+        if idleSeconds >= autoHideSeconds || followRow, !hide() {
+            idleSeconds = 0
+            rowClosed = false
+        }
     }
 
     private func spacerIsOnNotchScreen() -> Bool {
@@ -403,6 +430,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) else { return false }
         let barHeight = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
         return mouse.y >= screen.frame.maxY - barHeight - 2
+    }
+
+    /// Steht irgendwo unter einer Menüleiste ein Popover oder Panel eines Icons offen?
+    private func aMenuBarPanelIsOpen() -> Bool {
+        guard let primary = NSScreen.screens.first,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return false }
+        let top = primary.frame.maxY
+        return NSScreen.screens.contains { screen in
+            let frame = CGRect(x: screen.frame.minX, y: top - screen.frame.maxY,
+                               width: screen.frame.width, height: screen.frame.height)
+            let barHeight = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
+            return !Rules.menuBarPanels(screen: frame, menuBarHeight: barHeight, windows: list, me: Int(getpid())).isEmpty
+        }
     }
 
     /// Maus in einem Fenster, das ein Menüleisten-Icon geöffnet hat (Popover oder Panel).
