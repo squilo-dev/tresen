@@ -12,7 +12,7 @@ A small menu bar tool for macOS 27. It hides menu bar icons behind macOS's own `
 - **Notch displays.** Volume, brightness, power connected or disconnected, battery full, battery low and Low Power Mode briefly open the notch, with a symbol on the left and a bar or short text on the right. Tresen replaces macOS's own volume and brightness banner.
 - **Icon spacing.** Like Apple (16 pt), medium or tight, for the icons of other apps.
 - Launch at login, English and German (follows the system language).
-- No network access, no analytics. About 1,900 lines of Swift, built without Xcode.
+- No network access, no analytics. About 2,500 lines of Swift, built without Xcode.
 
 ## Requirements
 
@@ -40,6 +40,7 @@ cd tresen
 ./build.sh install            # builds and copies to ~/Applications/Tresen.app
 open ~/Applications/Tresen.app
 ./build.sh test               # optional: runs the checks in tests/
+./build.sh live               # optional: checks the running Tresen on the real menu bar
 ```
 
 A self-built app needs no Gatekeeper step. Every build gets a new ad-hoc signature, so macOS asks for Accessibility again after each rebuild; `./build.sh install` removes the old entry for you.
@@ -78,8 +79,9 @@ On macOS 27, `MenuBarAgent` manages the menu bar. Icons that don't fit right of 
 - **Hidden:** the placeholder is a little wider than the free space up to the notch. It no longer fits, so macOS puts it, and every icon left of it, behind `«`. The `«` then sits right next to the visible icons.
 - **Click on `«`:** macOS opens its row, and the placeholder shows up in it. Tresen notices and shrinks to a thin divider. Now the hidden icons have room and slide into the menu bar. Icons that still don't fit stay in macOS's row left of the notch.
 - **Auto-hide:** after the set time without the mouse in the menu bar (with no menu open and the mouse not in the popover of a menu bar icon), Tresen widens again. If the icons still fit after several tries, Tresen leaves them visible and tries once more later with the same width: after five minutes, then less and less often (at most once an hour), and after a display change or wake.
-- **macOS's row:** when Tresen hides again, it closes macOS's row too, so the icons go behind `«` instead of into the row. If macOS closes its row first (for example because a menu opened), Tresen hides as soon as no menu or popover is open and the mouse is out of the menu bar, without waiting for the set time.
-- **Width limit:** macOS shows its row between the active app's name and the notch. If the hidden divider is wider than that space, macOS removes `«` altogether, and the hidden icons can't be reached. So the divider stays at least 250 pt narrower than the space left of the notch, which leaves room for app names up to about 200 pt. If that isn't enough to hide, the icons stay visible. Should `«` go missing anyway, for example while an app with a very long name is in front, Tresen shows all icons and tries again later.
+- **macOS's row:** when Tresen hides again, it closes macOS's row too, so the icons go behind `«` instead of into the row. Without Accessibility it can't; if the row is still open, Tresen shows everything and hides again after a menu, an app switch, or at the latest 15 seconds plus the set time. If macOS closes its row first (for example because a menu opened), Tresen hides as soon as no menu or popover is open and the mouse is out of the menu bar, without waiting for the set time.
+- **Width limit:** macOS shows its row between the active app's name and the notch. If the hidden divider is wider than that space, macOS removes `«` altogether, and the hidden icons can't be reached. So the divider always stays narrower than that space. Tresen reads where the app's name ends through Accessibility, or estimates it from the name. When another app comes to the front and the divider is now too wide, Tresen measures again. If there isn't enough room while that app is in front, the icons stay visible until the next app comes to the front. Should `«` go missing anyway, Tresen shows all icons and tries again later.
+- **Log:** Tresen writes each decision to the macOS log, a few lines per hide: `log show --last 1h --predicate 'subsystem == "local.tresen"'`. Errors it caught are marked as errors.
 
 The old trick of blowing the divider up to 10,000 pt no longer works on macOS 27: macOS then puts only that one icon in the overflow and leaves the rest visible.
 
@@ -93,7 +95,6 @@ Besides the menu, a few values can be set with `defaults write local.tresen …`
 | --- | --- | --- |
 | `autoHideSeconds` | 10 | Seconds until icons are hidden again, 0 = never (also in the menu) |
 | `overflowMargin` | 12 | How many points the placeholder is wider than the free space (0 to 200). If it still fits, Tresen adds 20 pt steps on its own. |
-| `debug` | false | Writes every state change to the macOS log: `log stream --predicate 'subsystem == "local.tresen"'` or Console |
 
 ## Scripting
 
@@ -124,7 +125,10 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 
 | Path | Contents |
 | --- | --- |
-| `Sources/main.swift` | Hiding logic, menu, spacing |
+| `Sources/Hider.swift` | Every decision about showing and hiding, without system access |
+| `Sources/LiveBar.swift` | What the menu bar shows right now, for `Hider` |
+| `Sources/MacOSRow.swift` | Reads and closes macOS's row through Accessibility |
+| `Sources/main.swift` | Feeds events to `Hider` and carries out its decisions; menu, spacing |
 | `Sources/NotchHUD.swift` | Notch window, springs and drawing |
 | `Sources/SystemEvents.swift` | Media keys, volume, brightness, power and battery events |
 | `Sources/Rules.swift` | Decisions without system access, so the tests can check them |
@@ -132,8 +136,16 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `icon/make_icon.swift` | Draws the app icon (command in `build.sh`) |
 | `tools/docs/main.swift` | Renders the images in `docs/` from the app's own drawing code |
 | `tests/main.swift` | Checks for steps, battery rules, bounce, media keys, hiding rules and the display queue (`./build.sh test`) |
+| `tests/Sim.swift` | A model of macOS's menu bar for the hiding checks |
+| `tools/live/main.swift` | Checks the running Tresen on the real menu bar (`./build.sh live`) |
+| `docs/macos-menu-bar.md` | The menu bar behaviors Tresen relies on, as measured |
 
 Comments in the code are in German.
+
+## How hiding is tested
+
+- **Against a model of macOS:** `tests/Sim.swift` rebuilds the menu bar as measured (see [docs/macos-menu-bar.md](docs/macos-menu-bar.md)), including the moment in which macOS has applied a new width but not yet arranged the bar. `./build.sh test` runs fixed scenarios against it, one for every hiding bug fixed so far, and 300 random sequences of clicks, menus, app switches, display changes, commands and pauses. After every step it checks rules from the user's point of view: hidden icons stay reachable, no wide divider is left on screen, nothing flickers, icons are hidden when nobody uses the menu bar, and Tresen only gives up when hiding really can't work. A failing sequence prints its seed, so it can be replayed: `TRESEN_SEED=<seed> TRESEN_RUNS=1 build/tests`. More sequences: `TRESEN_RUNS=20000 build/tests`.
+- **On the real menu bar:** `./build.sh live` checks the running Tresen. It hides, clicks `«`, waits for auto-hide, closes macOS's row, puts an app with a long name in front, sends commands in quick succession and checks the log. It needs Accessibility for Terminal and doesn't move the mouse.
 
 ## License
 

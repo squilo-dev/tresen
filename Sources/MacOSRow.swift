@@ -4,44 +4,61 @@
 import AppKit
 
 enum MacOSRow {
-    static var state: Rules.RowState? { button()?.row }
+    /// Zustand des «-Knopfs. Ohne Erlaubnis oder wenn MenuBarAgent nicht antwortet: unknown. Fehlt «
+    /// nur, weil eine Antwort ausblieb, ist das ebenfalls unknown, nicht missing.
+    static var indicator: Indicator {
+        guard let items = items(), !items.isEmpty else { return .unknown }
+        var unanswered = false
+        for item in items {
+            let (identifier, error) = read(item, kAXIdentifierAttribute)
+            if let row = Rules.macOSRow(identifier: identifier as? String) {
+                return row == .open ? .open : .closed
+            }
+            if error != .success, error != .noValue, error != .attributeUnsupported { unanswered = true }
+        }
+        return unanswered ? .unknown : .missing
+    }
+
+    /// Rechtes Ende des App-Menüs (des fett gesetzten Namens) in der Menüleiste dieser App, als x in
+    /// AppKit-Koordinaten. nil ohne Erlaubnis oder wenn die App nicht antwortet.
+    static func appMenuEnd(of app: NSRunningApplication) -> CGFloat? {
+        guard AXIsProcessTrusted(),
+              let bar = read(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute).value,
+              CFGetTypeID(bar) == AXUIElementGetTypeID(),
+              let menus = read(bar as! AXUIElement, kAXChildrenAttribute).value as? [AXUIElement], menus.count > 1,
+              let position = read(menus[1], kAXPositionAttribute).value, CFGetTypeID(position) == AXValueGetTypeID(),
+              let size = read(menus[1], kAXSizeAttribute).value, CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent), extent.width > 0 else { return nil }
+        return point.x + extent.width
+    }
 
     /// Schließt die Reihe, falls sie offen ist. Steht sie noch offen, wenn Tresen versteckt,
     /// landen die Icons darin links der Notch statt hinter «.
     @discardableResult
     static func close() -> Bool {
-        guard let button = button(), button.row == .open else { return false }
-        return AXUIElementPerformAction(button.element, kAXPressAction as CFString) == .success
-    }
-
-    /// Fehlt « in der Leiste, obwohl sie sich lesen lässt? Ohne Erlaubnis: false.
-    static var indicatorIsMissing: Bool {
-        guard let items = items(), !items.isEmpty else { return false }
-        return !items.contains { Rules.macOSRow(identifier: value($0, kAXIdentifierAttribute) as? String) != nil }
-    }
-
-    private static func button() -> (element: AXUIElement, row: Rules.RowState)? {
-        for item in items() ?? [] {
-            if let row = Rules.macOSRow(identifier: value(item, kAXIdentifierAttribute) as? String) {
-                return (item, row)
-            }
+        for item in items() ?? [] where Rules.macOSRow(identifier: read(item, kAXIdentifierAttribute).value as? String) == .open {
+            return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
         }
-        return nil
+        return false
     }
 
     /// Die Icons rechts in der Leiste, die MenuBarAgent selbst zeichnet (Apples Symbole und «).
     private static func items() -> [AXUIElement]? {
         guard AXIsProcessTrusted(),
               let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first,
-              let bar = value(AXUIElementCreateApplication(agent.processIdentifier), "AXExtrasMenuBar"),
+              let bar = read(AXUIElementCreateApplication(agent.processIdentifier), "AXExtrasMenuBar").value,
               CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
-        return value(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement]
+        return read(bar as! AXUIElement, kAXChildrenAttribute).value as? [AXUIElement]
     }
 
-    private static func value(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
-        // Hängt MenuBarAgent, nicht eine Sekunde oder länger den Hauptthread blockieren.
+    private static func read(_ element: AXUIElement, _ attribute: String) -> (value: AnyObject?, error: AXError) {
+        // Hängt die andere Seite, nicht eine Sekunde oder länger den Hauptthread blockieren.
         AXUIElementSetMessagingTimeout(element, 0.25)
         var result: AnyObject?
-        return AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success ? result : nil
+        let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &result)
+        return (error == .success ? result : nil, error)
     }
 }

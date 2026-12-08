@@ -207,13 +207,413 @@ check(Rules.isCapped(free: 300, margin: 12, extra: 200, limit: 499), "an der Gre
 check(Rules.isCapped(free: 300, margin: 12, extra: 187, limit: 499), "genau an der Grenze: begrenzt")
 check(Rules.hiddenLength(free: 100, margin: 1000, extra: 0, limit: 599) == 300, "Rand über 200 zählt als 200")
 check(!Rules.isCapped(free: 300, margin: 12, extra: 0, limit: 499), "unter der Grenze")
-check(Rules.maxHiddenLength(right: 645.5, left: 645.5) == 395.5,
-      "13-Zoll-Notch: Platz für macOS' Reihe begrenzt, nicht der Platz rechts")
-check(Rules.maxHiddenLength(right: 300, left: 645.5) == 299, "wenig Platz rechts: der begrenzt")
-check(Rules.hiddenLength(free: 588, margin: 12, extra: 0, limit: Rules.maxHiddenLength(right: 645.5, left: 645.5)) <= 401,
+check(Rules.maxHiddenLength(right: 645.5, left: 645.5, appNameEnd: nil) == 395.5,
+      "Name unbekannt: Platz für einen Namen bis 200 pt")
+check(Rules.maxHiddenLength(right: 300, left: 645.5, appNameEnd: 98) == 299, "wenig Platz rechts: der begrenzt")
+check(Rules.maxHiddenLength(right: 645.5, left: 645.5, appNameEnd: 98) == 497.5, "App mit kurzem Namen (endet bei 98 pt) vorne: bis 497,5 pt (gemessen: 500 geht, 505 nicht)")
+check(Rules.maxHiddenLength(right: 645.5, left: 645.5, appNameEnd: 200) == 395.5,
+      "Systemeinstellungen vorne: bis 395,5 pt (gemessen: 400 geht, 440 nicht)")
+check(Rules.hiddenLength(free: 588, margin: 12, extra: 0, limit: Rules.maxHiddenLength(right: 645.5, left: 645.5, appNameEnd: nil)) == 395,
+      "auch nach dem Runden nicht über der Grenze (395,5 → 395)")
+check(Rules.hiddenLength(free: 588, margin: 12, extra: 0, limit: Rules.maxHiddenLength(right: 645.5, left: 645.5, appNameEnd: nil)) <= 401,
       "fast der ganze Platz rechts gemessen: « bleibt trotzdem (höchstens 401 pt bei den Systemeinstellungen)")
 check(Rules.retryPause(failures: 1) == 300 && Rules.retryPause(failures: 2) == 600 && Rules.retryPause(failures: 9) == 3600,
       "Pause nach dem Aufgeben: 5 Minuten, dann doppelt, höchstens 1 Stunde")
+
+// MARK: Ablauf gegen das nachgebaute macOS (tests/Sim.swift)
+
+/// Ein benannter Ablauf. Schlägt er fehl oder verletzt er eine Regel, steht der Verlauf dabei.
+func scenario(_ name: String, _ configure: (SimBar) -> Void = { _ in }, _ body: (SimRun) -> Bool) {
+    let run = SimRun(configure)
+    let ok = body(run) && run.violations.isEmpty
+    check(ok, name + (run.violations.isEmpty ? "" : " (" + run.violations.joined(separator: "; ") + ")"))
+    if !ok { print(run.trace.suffix(40).map { "        " + $0 }.joined(separator: "\n")) }
+}
+
+scenario("Start: nach gut einer Sekunde versteckt, 303 pt wie an der echten Leiste, « da") { run in
+    run.launch()
+    run.wait(1.5)
+    return run.isHidden && run.bar.length == 303 && run.hides.count == 1
+}
+
+scenario("Klick auf «: Icons erscheinen rechts, danach wird wieder versteckt und macOS' Reihe geschlossen") { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    let revealed = run.isShown
+    run.mouse(inMenuBar: false)
+    run.wait(12)
+    return revealed && run.isHidden && !run.bar.shown.rowOpen
+}
+
+scenario("macOS schließt seine Reihe, weil ein Menü aufgeht: rechts wird gleich mitversteckt") { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    run.menu(open: true)
+    run.wait(2)
+    run.menu(open: false)
+    run.mouse(inMenuBar: false)
+    run.wait(2.5)
+    return run.isHidden
+}
+
+scenario("Bildschirm neu eingestellt, macOS ordnet langsam an: einmal 303 pt, nie fast der ganze Platz", { $0.delay = 0.8 }) { run in
+    run.launch()
+    run.wait(4)
+    run.displaySettingsChanged()
+    run.wait(5)
+    return run.isHidden && run.bar.length == 303 && run.hides.count == 2
+}
+
+scenario("Systemeinstellungen vorne (Name bis 200 pt): bleibt versteckt, « bleibt") { run in
+    run.launch()
+    run.wait(3)
+    run.switchApp(nameEnd: 200)
+    run.wait(5)
+    return run.isHidden && run.problems.isEmpty
+}
+
+scenario("App mit langem Namen vorne: Tresen misst neu, der Strich wird schmaler, « bleibt") { run in
+    run.launch()
+    run.wait(3)
+    run.switchApp(nameEnd: 330)
+    run.wait(4)
+    return run.isHidden && (run.bar.length ?? 999) <= 645.5 - 330 - 44 && run.problems.isEmpty
+}
+
+scenario("App mit sehr langem Namen vorne: alles sichtbar, nach dem App-Wechsel wieder versteckt") { run in
+    run.launch()
+    run.wait(3)
+    run.switchApp(nameEnd: 400)
+    run.wait(4)
+    let shown = run.isShown && run.hider.blockedByApp && run.problems.isEmpty
+    run.wait(60)
+    let stillShown = run.isShown
+    run.switchApp(nameEnd: 98)
+    run.wait(3)
+    return shown && stillShown && run.isHidden && run.bar.length == 303
+}
+
+scenario("App-Name über die Bedienungshilfen gelesen: Auch wenn die Schätzung zu kurz läge, bleibt «",
+         { $0.nameEstimateError = -60 }) { run in
+    run.launch()
+    run.wait(3)
+    run.switchApp(nameEnd: 330)
+    run.wait(5)
+    return run.isHidden && run.problems.isEmpty
+}
+
+scenario("App gibt ihren Namen nicht heraus, Schätzung zu kurz: « fehlt, Tresen zeigt alles und versucht es später",
+         { $0.nameEstimateError = -60; $0.nameReadable = false }) { run in
+    run.launch()
+    run.wait(20)
+    run.switchApp(nameEnd: 330)
+    run.wait(5)
+    return run.isShown && run.problems == ["« fehlt"] && run.hider.isPaused(at: run.now)
+}
+
+scenario("Bildschirm ohne Notch: alles sichtbar, zurück an der Notch wieder versteckt") { run in
+    run.launch()
+    run.wait(3)
+    run.display(external: true)
+    run.wait(3)
+    let visible = run.bar.length == nil
+    run.wait(30)
+    let stillVisible = run.bar.length == nil && run.hides.count == 1
+    run.display(external: false)
+    run.wait(3)
+    return visible && stillVisible && run.isHidden
+}
+
+scenario("Menüleiste wandert ohne Meldung auf einen Monitor: alles sichtbar, zurück wieder versteckt") { run in
+    run.launch()
+    run.wait(3)
+    run.menuBarMoves(external: true)
+    run.wait(3)
+    let visible = run.bar.length == nil
+    run.menuBarMoves(external: false)
+    run.wait(3)
+    return visible && run.isHidden && run.bar.length == 303
+}
+
+scenario("Sichtbare Icons verschwinden: Tresen misst neu und versteckt breiter, ohne zu flackern") { run in
+    run.launch()
+    run.wait(3)
+    for _ in 0..<3 { run.appQuits(visible: true, index: 3) }
+    run.wait(5)
+    return run.isHidden && run.hides.count == 2 && run.bar.length == 445
+}
+
+scenario("Icons verschwinden, macOS ordnet langsam an: Tresen misst erst danach, flackert nicht",
+         { $0.delay = 0.7 }) { run in
+    run.launch()
+    run.wait(3)
+    for _ in 0..<3 { run.appQuits(visible: true, index: 3) }
+    run.wait(8)
+    return run.isHidden && run.hides.count == 2 && run.bar.length == 445
+}
+
+scenario("Zu wenig Platz rechts der Notch: Tresen gibt auf und versucht es nach 5 Minuten noch einmal",
+         { $0.visibleItems = [60] }) { run in
+    run.launch()
+    run.wait(5)
+    let gaveUp = run.isShown && run.hider.failures == 1
+    run.wait(Rules.retryPause(failures: 1) + 15)
+    return gaveUp && run.hider.failures == 2 && run.isShown
+}
+
+scenario("Ohne Bedienungshilfen, macOS' Reihe bleibt offen: Tresen zeigt nach 3 s alles, nach einem Menü versteckt es wieder",
+         { $0.axAllowed = false }) { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    run.mouse(inMenuBar: false)
+    run.wait(15)
+    let shown = run.isShown && run.hider.waitingForRow && run.problems.isEmpty
+    run.menu(open: true)
+    run.wait(1.5)
+    run.menu(open: false)
+    run.wait(12)
+    return shown && run.isHidden && !run.bar.shown.rowOpen
+}
+
+scenario("Ohne Bedienungshilfen, Reihe per Klick woanders geschlossen: spätestens nach 15 s und der Wartezeit wieder versteckt",
+         { $0.axAllowed = false }) { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    run.mouse(inMenuBar: false)
+    run.wait(15)
+    run.clickElsewhere()
+    let paused = run.hider.isPaused(at: run.now)
+    run.wait(15 + 10 + 2)
+    return paused && run.isHidden && run.hider.failures == 0
+}
+
+scenario("Ohne Bedienungshilfen, Reihe bleibt minutenlang offen: kein Flackern, höchstens ein Versuch pro Minute",
+         { $0.axAllowed = false }) { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    run.mouse(inMenuBar: false)
+    run.wait(300)
+    return run.isShown && run.hides.count <= 2 + 300 / 60
+}
+
+scenario("MenuBarAgent stockt eine Sekunde und liefert die Leiste ohne «: Tresen bleibt versteckt") { run in
+    run.launch()
+    run.wait(20)
+    run.switchApp(nameEnd: 105)
+    run.wait(0.8)
+    run.agentStalls(for: 1, missing: true)
+    run.wait(20)
+    return run.isHidden && run.problems.isEmpty && run.hider.failures == 0
+}
+
+scenario("AppKit meldet den geparkten Strich kurz als sichtbar: kein Klick auf « erkannt, bleibt versteckt") { run in
+    run.launch()
+    run.wait(5)
+    let shows = run.shows.count
+    run.occlusionFlickers()
+    run.wait(5)
+    return run.isHidden && run.shows.count == shows
+}
+
+scenario("MenuBarAgent antwortet nicht: zählt nicht als fehlendes «") { run in
+    run.launch()
+    run.wait(3)
+    run.switchApp(nameEnd: 105)
+    run.agentStalls(for: 30, missing: false)
+    run.wait(40)
+    return run.isHidden && run.problems.isEmpty
+}
+
+scenario("Versteckt und nichts passiert: « wird höchstens alle 10 s gelesen") { run in
+    run.launch()
+    run.wait(10)
+    let before = run.bar.indicatorReads
+    run.wait(60)
+    return run.isHidden && run.bar.indicatorReads - before <= 7
+}
+
+scenario("Rechts viel Platz, App mit langem Namen vorne: einmal zeigen, keine breite Lücke, beim Zurückwechseln kein neuer Versuch",
+         { $0.visibleItems = [32, 105] }) { run in
+    run.launch()
+    run.wait(3)
+    let hiddenWide = run.isHidden && (run.bar.length ?? 0) > 450
+    let before = run.hides.count
+    run.switchApp(nameEnd: 200)
+    run.wait(5)
+    let shown = run.isShown && run.hider.blockedByApp && run.hides.count == before
+    run.switchApp(nameEnd: 98)
+    run.wait(3)
+    let again = run.isHidden
+    run.switchApp(nameEnd: 200)
+    run.wait(5)
+    return hiddenWide && shown && again && run.isShown && run.hides.count == before + 1
+}
+
+scenario("Nach dem Zeigen geplante Nachprüfung bleibt, auch wenn gleich danach eine Meldung kommt") { run in
+    run.launch()
+    run.wait(3)
+    run.command(.showRequested)
+    return run.hider.nextWake != nil
+}
+
+for (name, lags) in [("Lage vor Sichtbarkeit", (0.0, 0.3, 0.15)), ("Sichtbarkeit vor Lage", (0.3, 0.0, 0.3)),
+                     ("MenuBarAgent zuletzt", (0.1, 0.05, 0.5))] {
+    scenario("Meldungen kommen getrennt an (\(name)): Start, Klick auf «, Verstecken und Reihe ohne Fehlalarm",
+             { $0.lagFrame = lags.0; $0.lagVisible = lags.1; $0.lagAX = lags.2 }) { run in
+        run.launch()
+        run.wait(3)
+        let hidden = run.isHidden && run.bar.length == 303
+        run.clickIndicator()
+        run.wait(2)
+        let revealed = run.isShown
+        run.mouse(inMenuBar: false)
+        run.wait(12)
+        let again = run.isHidden && !run.bar.shown.rowOpen
+        run.clickIndicator()
+        run.wait(1.5)
+        run.menu(open: true)
+        run.wait(1)
+        run.menu(open: false)
+        run.mouse(inMenuBar: false)
+        run.wait(4)
+        return hidden && revealed && again && run.isHidden && run.problems.isEmpty && run.hider.failures == 0
+    }
+}
+
+scenario("„Jetzt verstecken“, während der Strich selbst hinter « steht: Tresen erklärt es",
+         { $0.visibleItems = [32, 43, 32, 38, 42, 42, 105, 200, 200] }) { run in
+    run.launch()
+    run.wait(2)
+    run.command(.hideRequested(fromMenu: true))
+    run.wait(1)
+    return run.cannotHide == 1 && run.bar.length == nil
+}
+
+scenario("Erster Start: bleibt offen, bis der Nutzer selbst versteckt") { run in
+    run.launch(firstRun: true)
+    run.wait(60)
+    let open = run.isShown && run.hides.isEmpty
+    run.command(.hideRequested(fromMenu: true))
+    run.wait(2)
+    return open && run.isHidden
+}
+
+scenario("Befehle im Halbsekundentakt: einmal gemessen, nie doppelt so breit") { run in
+    run.launch()
+    run.wait(3)
+    run.command(.showRequested)
+    run.wait(0.6)
+    for event in [Hider.Event.hideRequested(fromMenu: false), .hideRequested(fromMenu: false), .toggle, .toggle] {
+        run.command(event)
+        run.wait(0.5)
+    }
+    run.wait(3)
+    return run.isHidden && run.bar.length == 303
+}
+
+scenario("Popover offen und Maus darin: nicht verstecken, danach schon") { run in
+    run.launch()
+    run.wait(3)
+    run.clickIndicator()
+    run.wait(1.5)
+    run.panel(open: true, mouseInside: true)
+    run.mouse(inMenuBar: false)
+    run.wait(30)
+    let stays = run.isShown
+    run.panel(open: false)
+    run.wait(12)
+    return stays && run.isHidden
+}
+
+/// Ein zufälliger Ablauf: Startwert → Leiste, Einstellungen und 40 bis 90 Handlungen in zufälliger
+/// Reihenfolge und mit zufälligen Pausen; zum Schluss lässt der Nutzer die Leiste zwei Minuten in Ruhe.
+func randomRun(seed: UInt64) -> SimRun {
+    var random = SeededRandom(seed)
+    let run = SimRun { bar in
+        bar.delay = random.double(0.05...0.6)
+        if random.chance(0.5) {
+            bar.lagFrame = random.double(0...0.3)
+            bar.lagVisible = random.double(0...0.3)
+            bar.lagAX = random.double(0...0.5)
+        }
+        bar.axAllowed = random.chance(0.85)
+        bar.nameReadable = random.chance(0.9)
+        bar.autoHideSeconds = random.pick([5, 10, 10, 30, 60, 0])
+        bar.appMenuEnd = random.pick([60, 98, 105, 150, 200])
+        bar.nameEstimateError = CGFloat(random.int(-4...8))
+        bar.visibleItems = (0..<random.int(2...7)).map { _ in CGFloat(random.int(22...60)) } + [105]
+        bar.hiddenItems = (0..<random.int(0...9)).map { _ in CGFloat(random.int(22...60)) }
+    }
+    run.launch(firstRun: random.chance(0.05))
+    var external = false
+    for _ in 0..<random.int(40...90) {
+        switch random.int(0...99) {
+        case 0..<35: run.wait(random.double(0.05...12))
+        case 35..<43: run.clickIndicator()
+        case 43..<53: run.mouse(inMenuBar: random.chance(0.4))
+        case 53..<58: run.menu(open: !run.bar.menuOpen)
+        case 58..<62: run.panel(open: random.chance(0.5), mouseInside: random.chance(0.5))
+        case 62..<69: run.switchApp(nameEnd: random.pick([60, 98, 105, 150, 200, 200, 330]))
+        case 69..<72:
+            external.toggle()
+            if random.chance(0.5) { run.display(external: external) } else { run.menuBarMoves(external: external) }
+        case 72..<74: run.displaySettingsChanged()
+        case 74..<76: run.systemWake()
+        case 76..<79: run.appQuits(visible: random.chance(0.5), index: random.int(0...9))
+        case 79..<82: run.appLaunches(width: CGFloat(random.int(22...60)))
+        case 82..<87: run.command(random.pick([.hideRequested(fromMenu: false), .showRequested, .toggle]))
+        case 87..<89: run.command(.hideRequested(fromMenu: true))
+        case 89..<91: run.setAutoHide(random.pick([5, 10, 30, 0]))
+        case 91..<94: run.bar.delay = random.double(0.05...0.8)
+        case 94..<96: run.clickElsewhere()
+        case 96..<98: run.agentStalls(for: random.double(0.1...1), missing: random.chance(0.5))
+        case 98: run.occlusionFlickers()
+        default: run.wait(random.double(10...90))
+        }
+    }
+    run.menu(open: false)
+    run.panel(open: false)
+    run.mouse(inMenuBar: false)
+    run.wait(120)
+    return run
+}
+
+// Mehr Abläufe: TRESEN_RUNS=20000 build/tests. Einen nachstellen: TRESEN_SEED=<Startwert> TRESEN_RUNS=1 build/tests
+let environment = ProcessInfo.processInfo.environment
+let runCount = Int(environment["TRESEN_RUNS"] ?? "") ?? 300
+let firstSeed = UInt64(environment["TRESEN_SEED"] ?? "") ?? 1
+var broken: [(seed: UInt64, run: SimRun)] = []
+var caught: [String: Int] = [:]
+for seed in firstSeed..<(firstSeed + UInt64(runCount)) {
+    let run = randomRun(seed: seed)
+    for problem in Set(run.problems) { caught[problem, default: 0] += 1 }
+    if !run.violations.isEmpty { broken.append((seed, run)) }
+}
+let caughtText = caught.sorted { $0.value > $1.value }.map { "\($0.value)× \($0.key)" }.joined(separator: ", ")
+check(broken.isEmpty, "\(runCount) zufällige Abläufe ohne Regelverstoß" + (caught.isEmpty ? "" : " (abgefangen: \(caughtText))")
+      + (broken.isEmpty ? "" : ": \(broken.count) mit Verstoß, zuerst Startwert \(broken[0].seed): "
+         + broken[0].run.violations.joined(separator: "; ")))
+if let first = broken.first {
+    var byRule: [String: [UInt64]] = [:]
+    for (seed, run) in broken {
+        for violation in run.violations { byRule[String(violation.prefix { $0 != "(" }), default: []].append(seed) }
+    }
+    for (rule, seeds) in byRule.sorted(by: { $0.value.count > $1.value.count }) {
+        print("        \(seeds.count)× \(rule) z. B. \(seeds.prefix(5).map(String.init).joined(separator: ", "))")
+    }
+    print("        nachstellen: TRESEN_SEED=\(first.seed) TRESEN_RUNS=1 build/tests")
+    print(first.run.trace.suffix(runCount == 1 ? 600 : 60).map { "        " + $0 }.joined(separator: "\n"))
+}
 
 // MARK: Loslassen folgt dem Drücken
 
@@ -296,9 +696,9 @@ check(["hide", "show", "toggle", "log", "notch-demo"].allSatisfy { Rules.command
       "alle dokumentierten Befehle angenommen, login abgelehnt")
 
 /// Fenster wie in CGWindowListCopyWindowInfo.
-func window(_ rect: CGRect, layer: Int = 101, pid: Int = 42, alpha: Double = 1) -> [String: Any] {
+func window(_ rect: CGRect, layer: Int = 101, pid: Int = 42, alpha: Double = 1, owner: String = "Wetter") -> [String: Any] {
     [kCGWindowLayer as String: layer, kCGWindowOwnerPID as String: pid, kCGWindowAlpha as String: alpha,
-     kCGWindowBounds as String: rect.dictionaryRepresentation]
+     kCGWindowBounds as String: rect.dictionaryRepresentation, kCGWindowOwnerName as String: owner]
 }
 let screenRect = CGRect(x: 0, y: 0, width: 1470, height: 956)
 let popover = CGRect(x: 1100, y: 37, width: 300, height: 400)
@@ -325,6 +725,8 @@ check(panels([window(popover)]) == [popover], "offenes Popover zählt auch ohne 
 check(panels([window(screenRect), window(popover, layer: 0), window(popover, pid: 7)]).isEmpty,
       "ohne Popover: Overlay, App-Fenster und eigenes Fenster zählen nicht")
 check(panels([window(CGRect(x: 1600, y: 37, width: 300, height: 400))]).isEmpty, "Popover auf einem anderen Bildschirm zählt hier nicht")
+check(panels([window(CGRect(x: 1443, y: 1, width: 28, height: 28), layer: 2147483630, pid: 150, owner: "Window Server")]).isEmpty,
+      "Punkt für Mikrofon oder Kamera in Benutzung (gemessen: Window Server, 28 × 28 oben rechts) ist kein Popover")
 
 // MARK: macOS' Reihe links der Notch
 

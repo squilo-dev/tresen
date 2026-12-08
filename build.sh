@@ -5,6 +5,7 @@
 #   ./build.sh install   build and copy to ~/Applications/Tresen.app (quits a running copy)
 #   ./build.sh zip       build and pack build/Tresen-<version>.zip for a release
 #   ./build.sh test      build and run the checks in tests/
+#   ./build.sh live      check the running Tresen on the real menu bar (tools/live/main.swift)
 set -euo pipefail
 cd "${0:A:h}"
 
@@ -42,8 +43,13 @@ case "${1:-}" in
     ;;
   test)
     swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
-      Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Rules.swift Sources/Text.swift tests/main.swift -o build/tests
+      Sources/NotchHUD.swift Sources/SystemEvents.swift Sources/Rules.swift Sources/Hider.swift Sources/Text.swift \
+      tests/Sim.swift tests/main.swift -o build/tests
     build/tests
+    ;;
+  live)
+    swiftc -O -swift-version 5 -target arm64-apple-macos14.0 tools/live/main.swift -o build/live
+    build/live
     ;;
   zip)
     # Ohne erweiterte Attribute und mit Zeiten in UTC.

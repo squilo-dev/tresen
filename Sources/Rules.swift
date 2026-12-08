@@ -40,10 +40,10 @@ enum Rules {
     }
 
     /// Breite des Platzhalters beim Verstecken: einen Tick breiter als der freie Platz, höchstens
-    /// `limit` (siehe maxHiddenLength) und nie unter 1 pt (-1 und -2 sind bei NSStatusItem
-    /// Sonderwerte). Der Rand aus den Einstellungen gilt nur von 0 bis 200 pt.
+    /// `limit` (siehe maxHiddenLength, auch nach dem Runden) und nie unter 1 pt (-1 und -2 sind bei
+    /// NSStatusItem Sonderwerte). Der Rand aus den Einstellungen gilt nur von 0 bis 200 pt.
     static func hiddenLength(free: CGFloat, margin: Double, extra: CGFloat, limit: CGFloat) -> CGFloat {
-        max(1, min(free + validMargin(margin) + extra, limit).rounded())
+        max(1, min((free + validMargin(margin) + extra).rounded(), limit.rounded(.down)))
     }
 
     /// Begrenzt schon `limit` die Breite? Dann ändert mehr Zusatzbreite nichts mehr.
@@ -52,16 +52,16 @@ enum Rules {
     }
 
     /// Größte Breite des Platzhalters beim Verstecken; `right` ist der Platz rechts der Notch,
-    /// `left` der links davon.
+    /// `left` der links davon, `appNameEnd` das rechte Ende des Namens der aktiven App.
     /// - Nie so breit wie der ganze Platz rechts: Was dort nie passen kann, legt macOS allein in
     ///   den Überlauf, und die Icons links davon blieben sichtbar.
     /// - macOS zeigt seine Reihe zwischen dem Namen der aktiven App und der Notch. Ist der
     ///   Platzhalter dafür zu breit, blendet macOS « ganz aus, und die versteckten Icons wären
     ///   nicht mehr erreichbar. Gemessen unter macOS 27.2: höchstens Platz links minus Ende des
-    ///   App-Namens minus 44 pt (Warp, Name endet bei 98 pt: 503; Finder, 105: 496;
-    ///   Systemeinstellungen, 200: 401). Reserviert sind App-Namen bis 200 pt und 6 pt Sicherheit.
-    static func maxHiddenLength(right: CGFloat, left: CGFloat) -> CGFloat {
-        min(right - 1, left - 250)
+    ///   App-Namens minus 44 pt (Name endet bei 98 pt: 503; Finder, 105: 496;
+    ///   Systemeinstellungen, 200: 401). Hier mit 6 pt Sicherheit; ohne Namen wie bei 200 pt.
+    static func maxHiddenLength(right: CGFloat, left: CGFloat, appNameEnd: CGFloat?) -> CGFloat {
+        min(right - 1, left - (appNameEnd ?? 200) - 50)
     }
 
     private static func validMargin(_ margin: Double) -> CGFloat {
@@ -72,6 +72,19 @@ enum Rules {
     /// höchstens eine Stunde.
     static func retryPause(failures: Int) -> TimeInterval {
         min(3600, 300 * pow(2, Double(max(0, failures - 1))))
+    }
+
+    /// Pause, wenn macOS' Reihe offen blieb und Tresen sie nicht schließen konnte: 15 s, dann doppelt,
+    /// höchstens eine Minute. Ein Menü, ein App-Wechsel oder « als zu gelesen beenden sie früher.
+    static func rowRetryPause(waits: Int) -> TimeInterval {
+        min(60, 15 * pow(2, Double(max(0, waits - 1))))
+    }
+
+    /// Bleibt ein versteckter Strich dieser Länge sicher rechts der Notch stehen? Er ist höchstens
+    /// 16 pt breiter als seine Länge, und « braucht rechts der Notch 29,5 pt (docs/macos-menu-bar.md,
+    /// Punkte 1 und 2). Dann drängt er nichts hinter «, und Verstecken ist zwecklos.
+    static func staysRightOfNotch(length: CGFloat, free: CGFloat) -> Bool {
+        length + 16 + 29.5 <= free
     }
 
     /// Loslassen folgt dem Drücken: Hat Tresen das Drücken einer Taste übernommen, bleiben ihre
@@ -98,6 +111,9 @@ enum Rules {
         windows.compactMap { info in
             guard let layer = info[kCGWindowLayer as String] as? Int, layer > 0,
                   (info[kCGWindowOwnerPID as String] as? Int) != me,
+                  // Der Punkt für Mikrofon, Kamera oder Bildschirmaufnahme oben rechts gehört dem Window
+                  // Server und ist kein Popover (docs/macos-menu-bar.md, Punkt 14).
+                  (info[kCGWindowOwnerName as String] as? String) != "Window Server",
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }

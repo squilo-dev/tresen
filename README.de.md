@@ -12,7 +12,7 @@ Ein kleines Menüleisten-Werkzeug für macOS 27. Es versteckt Menüleisten-Icons
 - **Notch-Anzeigen.** Bei Lautstärke, Helligkeit, Strom an oder ab, vollem oder niedrigem Akku und Stromsparmodus geht die Notch kurz auf: links ein Symbol, rechts ein Balken oder ein kurzer Text. Apples eigenes Banner für Lautstärke und Helligkeit ersetzt Tresen.
 - **Abstand der Icons.** Wie Apple (16 pt), mittel oder eng, für die Icons anderer Apps.
 - Start beim Anmelden, Deutsch und Englisch (folgt der Systemsprache).
-- Kein Netzwerkzugriff, keine Statistik. Rund 1.900 Zeilen Swift, ohne Xcode gebaut.
+- Kein Netzwerkzugriff, keine Statistik. Rund 2.500 Zeilen Swift, ohne Xcode gebaut.
 
 ## Voraussetzungen
 
@@ -40,6 +40,7 @@ cd tresen
 ./build.sh install            # baut und kopiert nach ~/Applications/Tresen.app
 open ~/Applications/Tresen.app
 ./build.sh test               # optional: führt die Prüfungen in tests/ aus
+./build.sh live               # optional: prüft das laufende Tresen an der echten Menüleiste
 ```
 
 Eine selbst gebaute App braucht keinen Gatekeeper-Schritt. Jeder Build bekommt eine neue Ad-hoc-Signatur, deshalb fragt macOS nach jedem Neubau wieder nach den Bedienungshilfen; `./build.sh install` entfernt dafür den alten Eintrag.
@@ -78,8 +79,9 @@ Unter macOS 27 verwaltet `MenuBarAgent` die Menüleiste. Icons, die rechts neben
 - **Versteckt:** Der Platzhalter ist einen Tick breiter als der freie Platz bis zur Notch. Er passt nicht mehr hin, also legt macOS ihn und alle Icons links davon hinter `«`. Das `«` steht damit direkt neben den sichtbaren Icons.
 - **Klick auf `«`:** macOS klappt seine Reihe auf, der Platzhalter taucht darin auf. Tresen merkt das und schrumpft auf einen schmalen Strich. Dann haben die versteckten Icons Platz und gleiten rechts in die Leiste. Was dort immer noch nicht hinpasst, bleibt in macOS' Reihe links der Notch.
 - **Automatisch verstecken:** Nach der eingestellten Zeit ohne Maus in der Menüleiste (ohne offenes Menü und ohne Maus im Popover eines Menüleisten-Icons) wird der Platzhalter wieder breit. Passen die Icons nach mehreren Versuchen immer noch hinein, lässt Tresen sie sichtbar und versucht es später einmal mit derselben Breite: nach fünf Minuten, dann immer seltener (höchstens einmal pro Stunde), und nach einem Bildschirmwechsel oder dem Aufwachen.
-- **macOS' Reihe:** Versteckt Tresen wieder, schließt es auch macOS' Reihe, damit die Icons hinter `«` landen und nicht darin. Schließt macOS seine Reihe zuerst (etwa weil ein Menü aufging), versteckt Tresen, sobald kein Menü und kein Popover mehr offen ist und die Maus die Menüleiste verlassen hat, ohne die eingestellte Zeit abzuwarten.
-- **Breitengrenze:** macOS zeigt seine Reihe zwischen dem Namen der aktiven App und der Notch. Ist der versteckte Platzhalter breiter als dieser Platz, blendet macOS `«` ganz aus, und die versteckten Icons sind nicht mehr erreichbar. Der Platzhalter bleibt deshalb mindestens 250 pt schmaler als der Platz links der Notch; das lässt Raum für App-Namen bis etwa 200 pt. Reicht das zum Verstecken nicht, bleiben die Icons sichtbar. Fehlt `«` trotzdem, etwa solange eine App mit sehr langem Namen vorne ist, zeigt Tresen alle Icons und versucht es später noch einmal.
+- **macOS' Reihe:** Versteckt Tresen wieder, schließt es auch macOS' Reihe, damit die Icons hinter `«` landen und nicht darin. Ohne Bedienungshilfen geht das nicht; steht die Reihe dann noch offen, zeigt Tresen alles und versteckt wieder nach einem Menü, einem App-Wechsel oder spätestens nach 15 Sekunden plus der eingestellten Zeit. Schließt macOS seine Reihe zuerst (etwa weil ein Menü aufging), versteckt Tresen, sobald kein Menü und kein Popover mehr offen ist und die Maus die Menüleiste verlassen hat, ohne die eingestellte Zeit abzuwarten.
+- **Breitengrenze:** macOS zeigt seine Reihe zwischen dem Namen der aktiven App und der Notch. Ist der versteckte Platzhalter breiter als dieser Platz, blendet macOS `«` ganz aus, und die versteckten Icons sind nicht mehr erreichbar. Der Platzhalter bleibt deshalb immer schmaler als dieser Platz. Wo der Name der App endet, liest Tresen über die Bedienungshilfen, sonst schätzt es das aus dem Namen. Kommt eine andere App nach vorne und ist der Platzhalter jetzt zu breit, misst Tresen neu. Reicht der Platz mit dieser App vorne nicht, bleiben die Icons sichtbar, bis die nächste App nach vorne kommt. Fehlt `«` trotzdem, zeigt Tresen alle Icons und versucht es später noch einmal.
+- **Protokoll:** Tresen schreibt jede Entscheidung ins macOS-Log, wenige Zeilen pro Verstecken: `log show --last 1h --predicate 'subsystem == "local.tresen"'`. Abgefangene Fehler stehen dort als Fehler.
 
 Der alte Trick, den Trenner auf 10.000 pt aufzublasen, geht unter macOS 27 nicht mehr: macOS legt dann nur dieses eine Icon in den Überlauf, der Rest bleibt sichtbar.
 
@@ -93,7 +95,6 @@ Neben dem Menü lassen sich ein paar Werte mit `defaults write local.tresen …`
 | --- | --- | --- |
 | `autoHideSeconds` | 10 | Sekunden bis zum erneuten Verstecken, 0 = nie (auch im Menü) |
 | `overflowMargin` | 12 | So viele pt ist der Platzhalter breiter als der freie Platz (0 bis 200). Passt er trotzdem noch hinein, legt Tresen selbst in 20-pt-Schritten nach. |
-| `debug` | false | Schreibt jeden Zustandswechsel ins macOS-Log: `log stream --predicate 'subsystem == "local.tresen"'` oder Konsole |
 
 ## Skripte
 
@@ -124,7 +125,10 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 
 | Pfad | Inhalt |
 | --- | --- |
-| `Sources/main.swift` | Verstecken, Menü, Abstand |
+| `Sources/Hider.swift` | Alle Entscheidungen zum Zeigen und Verstecken, ohne Systemzugriff |
+| `Sources/LiveBar.swift` | Was die Menüleiste gerade zeigt, für `Hider` |
+| `Sources/MacOSRow.swift` | Liest und schließt macOS' Reihe über die Bedienungshilfen |
+| `Sources/main.swift` | Gibt Ereignisse an `Hider` und führt seine Entscheidungen aus; Menü, Abstand |
 | `Sources/NotchHUD.swift` | Notch-Fenster, Federn und Zeichnen |
 | `Sources/SystemEvents.swift` | Medientasten, Lautstärke, Helligkeit, Strom- und Akku-Ereignisse |
 | `Sources/Rules.swift` | Entscheidungen ohne Systemzugriff, damit die Tests sie prüfen können |
@@ -132,6 +136,14 @@ echo 'import Foundation; DistributedNotificationCenter.default().postNotificatio
 | `icon/make_icon.swift` | Zeichnet das App-Icon (Befehl steht in `build.sh`) |
 | `tools/docs/main.swift` | Rechnet die Bilder in `docs/` mit dem Zeichencode der App |
 | `tests/main.swift` | Prüfungen für Schritte, Akku-Regeln, Anschlag-Feder, Medientasten, Versteck-Regeln und Warteschlange (`./build.sh test`) |
+| `tests/Sim.swift` | Nachgebaute macOS-Menüleiste für die Versteck-Prüfungen |
+| `tools/live/main.swift` | Prüft das laufende Tresen an der echten Menüleiste (`./build.sh live`) |
+| `docs/macos-menu-bar.md` | Das gemessene Verhalten der Menüleiste, auf das sich Tresen verlässt (englisch) |
+
+## Wie das Verstecken geprüft wird
+
+- **Gegen ein nachgebautes macOS:** `tests/Sim.swift` baut die Menüleiste so nach, wie sie gemessen ist (siehe [docs/macos-menu-bar.md](docs/macos-menu-bar.md)), auch den Moment, in dem macOS eine neue Breite schon angebracht, die Leiste aber noch nicht neu angeordnet hat. `./build.sh test` spielt dagegen feste Abläufe durch, einen für jeden bisher behobenen Versteck-Fehler, und 300 zufällige Folgen aus Klicks, Menüs, App-Wechseln, Bildschirmwechseln, Befehlen und Pausen. Nach jedem Schritt gelten Regeln aus Sicht des Nutzers: Versteckte Icons bleiben erreichbar, kein breiter Platzhalter bleibt stehen, nichts flackert, Icons werden versteckt, wenn niemand die Leiste benutzt, und Tresen gibt nur auf, wenn Verstecken wirklich nicht geht. Eine fehlgeschlagene Folge nennt ihren Startwert und lässt sich nachspielen: `TRESEN_SEED=<Startwert> TRESEN_RUNS=1 build/tests`. Mehr Folgen: `TRESEN_RUNS=20000 build/tests`.
+- **An der echten Menüleiste:** `./build.sh live` prüft das laufende Tresen. Es versteckt, klickt `«`, wartet auf das automatische Verstecken, schließt macOS' Reihe, holt eine App mit langem Namen nach vorne, schickt schnell hintereinander Befehle und prüft das Protokoll. Es braucht die Bedienungshilfen für das Terminal und bewegt die Maus nicht.
 
 ## Lizenz
 

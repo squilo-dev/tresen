@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0 (2026-12-08)
+
+Hiding rebuilt so that bugs like those in 1.5.3 and 1.5.4 are caught before a release.
+
+- Every decision about showing and hiding is now made in one place. Timers and notifications only ask for a new decision, and events are handled one at a time, never inside one another. Before, several delayed actions could overlap, which is how hiding ran twice in 1.5.4.
+- The width limit now follows the name of the app that owns the menu bar, read through Accessibility (or estimated from the name without it). With short names there is more room, so more setups can hide. When an app with a long name comes to the front, Tresen measures again instead of letting `«` disappear; if there isn't enough room, the icons stay visible until the next app comes to the front, without first trying a width that can't work.
+- If the divider lands in macOS's open row and Tresen can't close it (without Accessibility), Tresen shows everything after three seconds and hides again after a menu, an app switch, or at the latest 15 seconds plus the set time. Before, it left a wide gap in the row until the row was closed.
+- `«` is read less often while icons are hidden: right after hiding and after app switches, otherwise every ten seconds. A read that MenuBarAgent doesn't answer no longer counts as a missing `«`, and `«` has to be missing for 1.5 seconds before Tresen shows everything.
+- After starting, a display change, or when the icons still fit, Tresen measures only once macOS has actually arranged the bar and the mouse is out of the menu bar. If macOS was slow, measuring too early could make Tresen switch between two wrong widths.
+- Rounding could make the hidden divider half a point wider than the limit.
+- The dot macOS shows while the microphone or camera is in use counted as an open popover. While it was on, Tresen didn't hide right away after macOS closed its row.
+- Tresen always writes its decisions to the macOS log, a few lines per hide. The `debug` setting is gone.
+- Checks: a model of macOS's menu bar (`tests/Sim.swift`), including notifications that arrive late and in any order, with a scenario for every hiding bug fixed so far and 300 random sequences of clicks, menus, app switches, display changes and commands, checked against rules from the user's point of view. `./build.sh live` checks the running app on the real menu bar. The behaviors Tresen relies on are listed in `docs/macos-menu-bar.md`. 150 checks.
+
 ## 1.5.4 (2026-12-08)
 
 Fixes a case where `«` disappeared and the hidden icons could no longer be reached.
