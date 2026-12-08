@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.4 (2026-12-08)
+
+Fixes a case where `«` disappeared and the hidden icons could no longer be reached.
+
+- If hiding ran twice in quick succession, as can happen after a display change, Tresen measured the divider while it was still moving and made it far too wide. macOS then removed `«`, and with it the way to the hidden icons and the divider. Hiding while already hidden now does nothing.
+- The hidden divider is never wider than what macOS's row can show. macOS shows that row between the active app's name and the notch, and removes `«` when the divider doesn't fit there.
+- If `«` is missing anyway, for example while an app with a very long name is in front, Tresen shows all icons and tries again later. This uses Accessibility.
+- 115 checks.
+
 ## 1.5.3 (2026-12-08)
 
 Fixes for showing hidden icons with `«` when not all of them fit right of the notch.

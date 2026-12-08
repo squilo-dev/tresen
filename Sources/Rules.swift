@@ -39,16 +39,29 @@ enum Rules {
         return spacingPoints(spacing: value("NSStatusItemSpacing"), padding: value("NSStatusItemSelectionPadding"))
     }
 
-    /// Breite des Platzhalters beim Verstecken: einen Tick breiter als der freie Platz, nie breiter
-    /// als der ganze Platz rechts der Notch (`room - 1`) und nie unter 1 pt (-1 und -2 sind bei
-    /// NSStatusItem Sonderwerte). Der Rand aus den Einstellungen gilt nur von 0 bis 200 pt.
-    static func hiddenLength(free: CGFloat, margin: Double, extra: CGFloat, room: CGFloat) -> CGFloat {
-        max(1, min(free + validMargin(margin) + extra, room - 1).rounded())
+    /// Breite des Platzhalters beim Verstecken: einen Tick breiter als der freie Platz, höchstens
+    /// `limit` (siehe maxHiddenLength) und nie unter 1 pt (-1 und -2 sind bei NSStatusItem
+    /// Sonderwerte). Der Rand aus den Einstellungen gilt nur von 0 bis 200 pt.
+    static func hiddenLength(free: CGFloat, margin: Double, extra: CGFloat, limit: CGFloat) -> CGFloat {
+        max(1, min(free + validMargin(margin) + extra, limit).rounded())
     }
 
-    /// Begrenzt schon `room - 1` die Breite? Dann ändert mehr Zusatzbreite nichts mehr.
-    static func isCapped(free: CGFloat, margin: Double, extra: CGFloat, room: CGFloat) -> Bool {
-        free + validMargin(margin) + extra >= room - 1
+    /// Begrenzt schon `limit` die Breite? Dann ändert mehr Zusatzbreite nichts mehr.
+    static func isCapped(free: CGFloat, margin: Double, extra: CGFloat, limit: CGFloat) -> Bool {
+        free + validMargin(margin) + extra >= limit
+    }
+
+    /// Größte Breite des Platzhalters beim Verstecken; `right` ist der Platz rechts der Notch,
+    /// `left` der links davon.
+    /// - Nie so breit wie der ganze Platz rechts: Was dort nie passen kann, legt macOS allein in
+    ///   den Überlauf, und die Icons links davon blieben sichtbar.
+    /// - macOS zeigt seine Reihe zwischen dem Namen der aktiven App und der Notch. Ist der
+    ///   Platzhalter dafür zu breit, blendet macOS « ganz aus, und die versteckten Icons wären
+    ///   nicht mehr erreichbar. Gemessen unter macOS 27.2: höchstens Platz links minus Ende des
+    ///   App-Namens minus 44 pt (Warp, Name endet bei 98 pt: 503; Finder, 105: 496;
+    ///   Systemeinstellungen, 200: 401). Reserviert sind App-Namen bis 200 pt und 6 pt Sicherheit.
+    static func maxHiddenLength(right: CGFloat, left: CGFloat) -> CGFloat {
+        min(right - 1, left - 250)
     }
 
     private static func validMargin(_ margin: Double) -> CGFloat {

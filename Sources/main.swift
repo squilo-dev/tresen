@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Folgt macOS' Reihe links der Notch: Schließt macOS sie selbst, versteckt Tresen mit.
     private var rowFollow = Rules.RowFollow()
     private var rowClosed = false
+    private var indicatorCheck: DispatchWorkItem?
     /// Zeit für alle Abstände oben: Sekunden seit dem Systemstart. Läuft nicht rückwärts, wenn
     /// jemand die Uhr verstellt (mit `Date()` blieben Befehle und das Aufklappen per « so lange hängen).
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -126,6 +127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.pausedUntil = nil }
+        // Mit dem Namen der aktiven App ändert sich der Platz für macOS' Reihe (siehe Rules.maxHiddenLength).
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            if self?.mode == .hidden { self?.verifyIndicatorSoon() }
+        }
 
         // Fernsteuerung für Skripte und Kurzbefehle (siehe command(_:)). Sofort zustellen: Sonst hält
         // macOS die Befehle zurück, sobald Tresen einmal aktiv war (etwa für einen Dialog).
@@ -277,6 +284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     private func hide() -> Bool {
         holdOpen = false
+        // Schon versteckt: nicht neu messen. Direkt nach dem Verstecken steht der Strich noch kurz an
+        // seinem alten Platz, aber schon in voller Breite. Eine Messung dann ergäbe fast den ganzen
+        // Platz rechts der Notch, und bei so viel Breite blendet macOS « aus.
+        guard mode == .shown else { return true }
         guard let window = spacer.button?.window, let screen = window.screen ?? NSScreen.main else { return false }
         // Ohne Notch fehlt die Grenze, an der macOS die Icons in den Überlauf legt.
         guard screen.auxiliaryTopRightArea != nil else { return false }
@@ -284,9 +295,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let frame = window.frame
         guard window.occlusionState.contains(.visible), !isInRevealRow(frame, on: screen) else { return false }
         let free = frame.maxX - leftLimit(on: screen)
-        // Nie breiter als der ganze Platz rechts der Notch: Was dort nie passen kann, legt
-        // macOS allein in den Überlauf, und die Icons links davon blieben sichtbar.
-        let room = screen.frame.maxX - leftLimit(on: screen)
+        let right = screen.frame.maxX - leftLimit(on: screen)
+        let limit = Rules.maxHiddenLength(right: right, left: screen.auxiliaryTopLeftArea?.width ?? right)
         mode = .hidden
         rehidePending = false
         pausedUntil = nil
@@ -300,10 +310,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         spacer.button?.image = nil
         spacer.button?.toolTip = nil
         let margin = defaults.double(forKey: "overflowMargin")
-        spacer.length = Rules.hiddenLength(free: free, margin: margin, extra: extra, room: room)
-        lastHideCapped = Rules.isCapped(free: free, margin: margin, extra: extra, room: room)
+        spacer.length = Rules.hiddenLength(free: free, margin: margin, extra: extra, limit: limit)
+        lastHideCapped = Rules.isCapped(free: free, margin: margin, extra: extra, limit: limit)
         logState("hide")
+        verifyIndicatorSoon()
         return true
+    }
+
+    /// Ohne macOS' « wären die versteckten Icons und der Strich nicht mehr erreichbar, etwa wenn
+    /// vorne eine App mit sehr langem Namen steht. Kurz nach dem Verstecken und nach jedem
+    /// App-Wechsel nachsehen (zweimal, falls macOS gerade umbaut); fehlt «, alles zeigen und
+    /// später neu versuchen.
+    private func verifyIndicatorSoon() {
+        indicatorCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.mode == .hidden, MacOSRow.indicatorIsMissing else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.mode == .hidden, MacOSRow.indicatorIsMissing else { return }
+                self.logState("« fehlt")
+                self.failedRetries += 1
+                self.show()
+                self.pausedUntil = self.now + Rules.retryPause(failures: self.failedRetries)
+            }
+        }
+        indicatorCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
     /// Wird bei jeder Fensteränderung des Platzhalters und jede Sekunde aufgerufen.

@@ -198,15 +198,20 @@ check(Rules.command("show", last: up, now: up + 0.6) == "show", "nach 0,5 s wied
 
 // MARK: Breite beim Verstecken
 
-check(Rules.hiddenLength(free: 300, margin: 12, extra: 0, room: 600) == 312, "Breite: frei plus Rand")
-check(Rules.hiddenLength(free: 300, margin: -40, extra: 0, room: 600) == 300, "negativer Rand zählt als 0")
-check(Rules.hiddenLength(free: 0, margin: -2, extra: 0, room: 600) >= 1, "nie unter 1 pt (keine Sonderwerte -1, -2)")
-check(Rules.hiddenLength(free: 300, margin: .nan, extra: 0, room: 600) == 312, "ungültiger Rand zählt als 12")
-check(Rules.hiddenLength(free: 300, margin: 12, extra: 400, room: 500) == 499, "nie breiter als der Platz rechts der Notch")
-check(Rules.isCapped(free: 300, margin: 12, extra: 200, room: 500), "an der Grenze: mehr Breite hilft nicht")
-check(Rules.isCapped(free: 300, margin: 12, extra: 187, room: 500), "genau an der Grenze: begrenzt")
-check(Rules.hiddenLength(free: 100, margin: 1000, extra: 0, room: 600) == 300, "Rand über 200 zählt als 200")
-check(!Rules.isCapped(free: 300, margin: 12, extra: 0, room: 500), "unter der Grenze")
+check(Rules.hiddenLength(free: 300, margin: 12, extra: 0, limit: 599) == 312, "Breite: frei plus Rand")
+check(Rules.hiddenLength(free: 300, margin: -40, extra: 0, limit: 599) == 300, "negativer Rand zählt als 0")
+check(Rules.hiddenLength(free: 0, margin: -2, extra: 0, limit: 599) >= 1, "nie unter 1 pt (keine Sonderwerte -1, -2)")
+check(Rules.hiddenLength(free: 300, margin: .nan, extra: 0, limit: 599) == 312, "ungültiger Rand zählt als 12")
+check(Rules.hiddenLength(free: 300, margin: 12, extra: 400, limit: 499) == 499, "nie breiter als der Platz rechts der Notch")
+check(Rules.isCapped(free: 300, margin: 12, extra: 200, limit: 499), "an der Grenze: mehr Breite hilft nicht")
+check(Rules.isCapped(free: 300, margin: 12, extra: 187, limit: 499), "genau an der Grenze: begrenzt")
+check(Rules.hiddenLength(free: 100, margin: 1000, extra: 0, limit: 599) == 300, "Rand über 200 zählt als 200")
+check(!Rules.isCapped(free: 300, margin: 12, extra: 0, limit: 499), "unter der Grenze")
+check(Rules.maxHiddenLength(right: 645.5, left: 645.5) == 395.5,
+      "13-Zoll-Notch: Platz für macOS' Reihe begrenzt, nicht der Platz rechts")
+check(Rules.maxHiddenLength(right: 300, left: 645.5) == 299, "wenig Platz rechts: der begrenzt")
+check(Rules.hiddenLength(free: 588, margin: 12, extra: 0, limit: Rules.maxHiddenLength(right: 645.5, left: 645.5)) <= 401,
+      "fast der ganze Platz rechts gemessen: « bleibt trotzdem (höchstens 401 pt bei den Systemeinstellungen)")
 check(Rules.retryPause(failures: 1) == 300 && Rules.retryPause(failures: 2) == 600 && Rules.retryPause(failures: 9) == 3600,
       "Pause nach dem Aufgeben: 5 Minuten, dann doppelt, höchstens 1 Stunde")
 
