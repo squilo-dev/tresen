@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 (2026-12-15)
+
+Fixes the notch displays appearing at the bottom of the screen after a display was connected.
+
+- When a display is added (an iPad via Sidecar, a monitor), AppKit moves every window that lies entirely within the menu bar strip, and the window of the notch displays lies exactly there: a visible one right away, a hidden one the next time it is shown. On a 13-inch MacBook every notch display then appeared just above the Dock until Tresen was restarted. Tresen now puts the window back after every show, after every move it didn't make itself and after every display change, without assuming where AppKit put it. Each correction is written to the log.
+- Checks: the measured behavior is modeled with six displacements (while hidden, while being shown, while visible; down, up off the screen, sideways). `./build.sh live` adds an empty virtual display for a few seconds and checks where the next notch display appears. See behavior 15 in `docs/macos-menu-bar.md`.
+
 ## 1.6.0 (2026-12-08)
 
 Hiding rebuilt so that bugs like those in 1.5.3 and 1.5.4 are caught before a release.

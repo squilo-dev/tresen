@@ -210,7 +210,88 @@ let width = lastHiddenLength() ?? 0
 report(settled && width > 0 && width < 500, "Befehle schnell hintereinander: versteckt, Breite normal",
        "Strich \(divider()), \(width) pt breit")
 
-// 7. Tresen hat währenddessen nichts abfangen müssen.
+// 7. Kommt eine Darstellung dazu (iPad per Sidecar, Monitor), verschiebt AppKit Fenster im Menüleistenstreifen.
+// Die Notch-Anzeige muss trotzdem an der Notch erscheinen, beim nächsten Einblenden und während sie läuft.
+// Legt dafür kurz eine leere virtuelle Darstellung an, wie Sidecar es intern auch tut, deshalb nur, wenn
+// gerade niemand am Mac arbeitet.
+/// Rahmen von Tresens Notch-Fenster in Bildschirmkoordinaten (oben links), dazu ob es gerade zu sehen ist.
+func notchWindow() -> (rect: CGRect, visible: Bool)? {
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "local.tresen").first?.processIdentifier else { return nil }
+    let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+    for window in list where window[kCGWindowOwnerPID as String] as? pid_t == pid
+        && window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)) {
+        guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds) else { continue }
+        return (rect, window[kCGWindowIsOnscreen as String] as? Bool ?? false)
+    }
+    return nil
+}
+
+/// Leere virtuelle Darstellung (CGVirtualDisplay, nicht öffentlich). Verschwindet, sobald das Objekt freigegeben wird.
+func addVirtualDisplay() -> NSObject? {
+    guard let descriptorClass = NSClassFromString("CGVirtualDisplayDescriptor") as? NSObject.Type,
+          let settingsClass = NSClassFromString("CGVirtualDisplaySettings") as? NSObject.Type,
+          let displayClass: AnyClass = NSClassFromString("CGVirtualDisplay"),
+          let modeClass: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
+          let send = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_msgSend") else { return nil }
+    typealias Alloc = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
+    typealias InitWith = @convention(c) (UnsafeMutableRawPointer, Selector, AnyObject) -> UnsafeMutableRawPointer?
+    typealias InitMode = @convention(c) (UnsafeMutableRawPointer, Selector, UInt32, UInt32, Double) -> UnsafeMutableRawPointer?
+    typealias Apply = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
+    let alloc = unsafeBitCast(send, to: Alloc.self)
+    let descriptor = descriptorClass.init()
+    descriptor.setValue(DispatchQueue.main, forKey: "queue")
+    descriptor.setValue("Tresen-Prüfung", forKey: "name")
+    descriptor.setValue(1024, forKey: "maxPixelsWide")
+    descriptor.setValue(768, forKey: "maxPixelsHigh")
+    descriptor.setValue(NSValue(size: NSSize(width: 200, height: 150)), forKey: "sizeInMillimeters")
+    for (key, value) in [("productID", 0x7e5e), ("vendorID", 0x7e5e), ("serialNum", 1)] { descriptor.setValue(value, forKey: key) }
+    guard let rawDisplay = alloc(displayClass, NSSelectorFromString("alloc")),
+          let initialized = unsafeBitCast(send, to: InitWith.self)(rawDisplay, NSSelectorFromString("initWithDescriptor:"), descriptor),
+          let rawMode = alloc(modeClass, NSSelectorFromString("alloc")),
+          let mode = unsafeBitCast(send, to: InitMode.self)(rawMode, NSSelectorFromString("initWithWidth:height:refreshRate:"), 1024, 768, 60)
+    else { return nil }
+    let display = Unmanaged<NSObject>.fromOpaque(initialized).takeRetainedValue()
+    let settings = settingsClass.init()
+    settings.setValue([Unmanaged<NSObject>.fromOpaque(mode).takeRetainedValue()], forKey: "modes")
+    settings.setValue(0, forKey: "hiDPI")
+    return unsafeBitCast(send, to: Apply.self)(display, NSSelectorFromString("applySettings:"), settings) ? display : nil
+}
+
+let primaryHeight = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+let notchTop = primaryHeight - screen.frame.maxY
+func atNotch(_ rect: CGRect) -> Bool { abs(rect.minY - notchTop) <= 1 && abs(rect.midX - (notchLeft + notchRight) / 2) <= 1 }
+let quiet = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+if quiet < 20 {
+    skip("Darstellung dazu: Notch-Anzeige an der Notch", "am Mac wird gerade gearbeitet, keine Darstellung anlegen")
+} else {
+    _ = within(20) { notchWindow()?.visible != true }
+    var extra = addVirtualDisplay()
+    if extra == nil {
+        skip("Darstellung dazu: Notch-Anzeige an der Notch", "virtuelle Darstellung lässt sich nicht anlegen")
+    } else {
+        pause(2)
+        send("notch-demo")
+        let next = notchWindow()
+        report(next.map { atNotch($0.rect) } ?? false, "Darstellung dazu: nächste Notch-Anzeige an der Notch",
+               next.map { "\($0.rect)" } ?? "kein Fenster")
+        extra = nil
+        pause(0.5)
+        extra = addVirtualDisplay()
+        pause(1)
+        if let during = notchWindow(), during.visible {
+            report(atNotch(during.rect), "Darstellung dazu während einer Anzeige: bleibt an der Notch", "\(during.rect)")
+        } else {
+            skip("Darstellung dazu während einer Anzeige", "Anzeige schon wieder zu")
+        }
+        extra = nil
+        _ = within(20) { notchWindow()?.visible != true }
+        pause(1)
+    }
+    _ = extra
+}
+
+// 8. Tresen hat währenddessen nichts abfangen müssen.
 let problems = runLog(" AND messageType == error")
 report(problems.isEmpty, "Protokoll: nichts abgefangen", problems.first ?? "")
 

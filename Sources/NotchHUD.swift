@@ -3,6 +3,7 @@
 // Text. Danach zieht sie sich wieder auf Notch-Breite zusammen.
 
 import AppKit
+import os
 
 /// Inhalt einer Notch-Anzeige.
 struct NotchContent {
@@ -41,12 +42,15 @@ func afterDelay(_ seconds: TimeInterval, _ block: @escaping () -> Void) -> Timer
 }
 
 final class NotchHUD {
-    private var panel: NotchPanel?
+    private(set) var panel: NotchPanel?
     private var view: NotchHUDView?
     private(set) var current: NotchContent?
     private(set) var queue: [NotchContent] = []
     private var collapseTimer: Timer?
     private var watchdog: Timer?
+    private var moved: NSObjectProtocol?
+    private var screens: NSObjectProtocol?
+    private static let log = Logger(subsystem: "local.tresen", category: "notch")
 
     func show(_ content: NotchContent) {
         let busy = current != nil || !queue.isEmpty
@@ -69,7 +73,12 @@ final class NotchHUD {
         }
         current = content
         view.setContent(content)
+        // Haben sich seit der letzten Anzeige die Bildschirme geändert, verschiebt AppKit das Fenster
+        // genau beim Einblenden (siehe keepInPlace). Deshalb unsichtbar einblenden, zurücksetzen, zeigen.
+        panel.alphaValue = 0
         panel.orderFrontRegardless()
+        keepInPlace()
+        panel.alphaValue = 1
         view.expand()
         collapseTimer?.invalidate()
         collapseTimer = afterDelay(content.duration) { [weak self] in self?.startCollapse() }
@@ -103,10 +112,7 @@ final class NotchHUD {
         guard let geometry = NotchGeometry.current() else { return nil }
         let frame = geometry.panelFrame
         if let panel, let view {
-            if view.geometry != geometry, !view.isExpanded {
-                view.geometry = geometry
-                panel.setFrame(frame, display: false)
-            }
+            keepInPlace()
             return (panel, view)
         }
         let panel = NotchPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -126,12 +132,37 @@ final class NotchHUD {
         panel.setFrame(frame, display: false)
         self.panel = panel
         self.view = view
+        // Erst im nächsten Durchlauf zurücksetzen: AppKit ist beim Melden noch mitten im Verschieben.
+        moved = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: nil) { [weak self] _ in
+            afterDelay(0) { self?.keepInPlace() }
+        }
+        screens = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            afterDelay(0) { self?.keepInPlace() }
+        }
         return (panel, view)
+    }
+
+    /// Hält das Fenster an der Notch. Kommt eine Darstellung dazu (iPad per Sidecar, Monitor, virtuelle
+    /// Darstellung), verschiebt AppKit jedes Fenster, das ganz im Menüleistenstreifen liegt: ein sichtbares
+    /// sofort, ein verstecktes beim nächsten Einblenden. Wohin, hängt vom Mac ab (gemessen: an den unteren
+    /// Rand über dem Dock). Deshalb nie einen Versatz annehmen, sondern immer die Soll-Lage herstellen.
+    /// Während eine Anzeige offen ist, bleibt deren Form; eine neue Notch gilt ab der nächsten Anzeige.
+    private func keepInPlace() {
+        guard let panel, let view else { return }
+        if !view.isExpanded, let geometry = NotchGeometry.current(), geometry != view.geometry {
+            view.geometry = geometry
+        }
+        let target = view.geometry.panelFrame
+        guard !NotchGeometry.isPlaced(panel.frame, at: target) else { return }
+        Self.log.log("Notch-Fenster zurückgesetzt: \(NSStringFromRect(panel.frame), privacy: .public) -> \(NSStringFromRect(target), privacy: .public)")
+        panel.setFrame(target, display: panel.isVisible)
     }
 }
 
 /// Randloses Fenster, das macOS nicht unter die Menüleiste schieben darf.
-private final class NotchPanel: NSPanel {
+final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -152,6 +183,12 @@ struct NotchGeometry: Equatable {
         let width = notchWidth + 2 * (Self.maxWing + Self.ear + 4)
         return NSRect(x: (notchMinX + notchMaxX) / 2 - width / 2, y: screenFrame.maxY - height,
                       width: width, height: height)
+    }
+
+    /// Liegt das Fenster dort? macOS rundet die Lage auf ganze Punkte.
+    static func isPlaced(_ actual: NSRect, at target: NSRect) -> Bool {
+        abs(actual.minX - target.minX) <= 1 && abs(actual.minY - target.minY) <= 1
+            && abs(actual.width - target.width) <= 1 && abs(actual.height - target.height) <= 1
     }
 
     /// Eingebauter Bildschirm mit Notch, sonst Mitte des Hauptbildschirms; ohne Bildschirm nil.

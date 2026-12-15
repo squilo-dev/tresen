@@ -777,8 +777,102 @@ let poll = Timer(timeInterval: 0.005, repeats: true) { _ in
     if done || Date().timeIntervalSince(started) > 20 {
         check(shown == ["power", "volume", "lowPowerMode", "lowBattery"],
               "Warteschlange verliert nichts, wenn eine Taste in die Pause fällt (\(shown.joined(separator: ", ")))")
-        finish()
+        poll.invalidate()
+        placementTest()
     }
 }
 RunLoop.main.add(poll, forMode: .common)
+
+// Kommt eine Darstellung dazu (iPad per Sidecar, Monitor), verschiebt AppKit jedes Fenster, das ganz im
+// Menüleistenstreifen liegt: ein sichtbares sofort, ein verstecktes beim nächsten Einblenden. Gemessen
+// 15.12. mit einer virtuellen Darstellung: immer an den unteren Rand über dem Dock, egal wie groß die neue
+// Darstellung ist. Auf anderen Macs kann das Ziel anders sein, deshalb hier mehrere Richtungen und Weiten.
+// Das Verschieben beim Einblenden bildet ein Ersatz für orderFrontRegardless nach, der nur NotchPanel betrifft.
+var displaceOnOrderIn: CGVector?
+do {
+    let selector = #selector(NSWindow.orderFrontRegardless)
+    let original = method_getImplementation(class_getInstanceMethod(NSWindow.self, selector)!)
+    typealias Order = @convention(c) (NSWindow, Selector) -> Void
+    let orderFront = unsafeBitCast(original, to: Order.self)
+    let replacement: @convention(block) (NSWindow) -> Void = { window in
+        orderFront(window, selector)
+        if let shift = displaceOnOrderIn {
+            displaceOnOrderIn = nil
+            window.setFrameOrigin(NSPoint(x: window.frame.minX + shift.dx, y: window.frame.minY + shift.dy))
+        }
+    }
+    class_addMethod(NotchPanel.self, selector, imp_implementationWithBlock(replacement),
+                    method_getTypeEncoding(class_getInstanceMethod(NSWindow.self, selector)!))
+}
+
+enum Moment { case hidden, orderIn, visible }
+let displacements: [(String, Moment, CGVector)] = [
+    ("versteckt nach unten (wie mit dem iPad)", .hidden, CGVector(dx: 0, dy: -832)),
+    ("versteckt nach oben aus dem Bildschirm", .hidden, CGVector(dx: 0, dy: 300)),
+    ("beim Einblenden nach unten", .orderIn, CGVector(dx: 0, dy: -832)),
+    ("beim Einblenden schräg", .orderIn, CGVector(dx: 211, dy: -417)),
+    ("während der Anzeige nach unten", .visible, CGVector(dx: 0, dy: -832)),
+    ("während der Anzeige zur Seite", .visible, CGVector(dx: -350, dy: 0)),
+]
+let placed = NotchHUD()
+
+func placementTest() {
+    var step = -1          // -1: erste Anzeige, legt das Fenster an
+    var phase = 0          // 0: warten bis frei, 1: Anzeige läuft
+    var shownAt = Date()
+    var checked = false
+    let started = Date()
+    let wait = Timer(timeInterval: 0.01, repeats: true) { timer in
+        MainActor.assumeIsolated {
+            guard let expected = NotchGeometry.current()?.panelFrame else { finish() }
+            let frame = { placed.panel?.frame ?? .zero }
+            if Date().timeIntervalSince(started) > 60 {
+                check(false, "Notch-Fenster: Zeit abgelaufen bei Schritt \(step)")
+                timer.invalidate()
+                finish()
+            }
+            if phase == 0 {
+                guard placed.current == nil else { return }
+                step += 1
+                if step > displacements.count { timer.invalidate(); finish() }
+                let content = SystemEvents.lowPowerContent(step % 2 == 0)
+                if step == 0 {
+                    placed.show(content)
+                    check(NotchGeometry.isPlaced(frame(), at: expected), "Notch-Fenster sitzt an der Notch (\(frame()) statt \(expected))")
+                    phase = 1
+                    return
+                }
+                let (name, moment, shift) = displacements[step - 1]
+                switch moment {
+                case .hidden:
+                    if let panel = placed.panel { panel.setFrameOrigin(NSPoint(x: panel.frame.minX + shift.dx, y: panel.frame.minY + shift.dy)) }
+                    placed.show(content)
+                    check(NotchGeometry.isPlaced(frame(), at: expected), "Bildschirme geändert, \(name): Anzeige an der Notch (\(frame()))")
+                    checked = true
+                case .orderIn:
+                    displaceOnOrderIn = shift
+                    placed.show(content)
+                    check(displaceOnOrderIn == nil, "Nachbau hat beim Einblenden verschoben")
+                    check(NotchGeometry.isPlaced(frame(), at: expected), "Bildschirme geändert, \(name): Anzeige an der Notch (\(frame()))")
+                    checked = true
+                case .visible:
+                    placed.show(content)
+                    if let panel = placed.panel { panel.setFrameOrigin(NSPoint(x: panel.frame.minX + shift.dx, y: panel.frame.minY + shift.dy)) }
+                    checked = false
+                }
+                shownAt = Date()
+                phase = 1
+                return
+            }
+            // Anzeige läuft
+            if !checked, step > 0, Date().timeIntervalSince(shownAt) > 0.1 {
+                checked = true
+                check(NotchGeometry.isPlaced(frame(), at: expected),
+                      "Bildschirme geändert, \(displacements[step - 1].0): nach 0,1 s wieder an der Notch (\(frame()))")
+            }
+            if placed.current == nil { phase = 0 }
+        }
+    }
+    RunLoop.main.add(wait, forMode: .common)
+}
 app.run()

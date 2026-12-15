@@ -20,6 +20,7 @@ If a macOS update changes one of these, change the model first. The checks then 
 | 12 | Apple's own items (Wi-Fi, battery, clock and so on) are laid out by MenuBarAgent with a fixed 16 pt gap. | Icon spacing | |
 | 13 | AppKit reports a new position and a new visibility of the divider's window separately, in either order. On hiding, the window turns invisible while still at its old position; on showing, it first gets the narrow width under the notch and then moves. MenuBarAgent's Accessibility tree follows on its own schedule. | `Hider` decides from where the divider is, not from the order of notifications | yes |
 | 14 | While the microphone, camera or screen recording is in use, the Window Server shows its dot in a 28 × 28 pt window named `StatusIndicator` at the top right corner, at a level far above the menu bar. Measured with the microphone in use; camera and screen recording presumably show the same window. | `Rules.menuBarPanels`: windows of the Window Server are not popovers | |
+| 15 | When a display is added (an iPad via Sidecar, a monitor, a virtual display), AppKit moves every window of the app that lies entirely within the menu bar strip: a visible one right away, a hidden one the next time it is ordered in. `constrainFrameRect` is not asked. Moving a display in the arrangement doesn't do this, and a window reaching below the strip stays put. Measured: always to y = 92, just above the Dock, whatever the size of the new display. | `NotchHUD.keepInPlace`: the notch display's window is put back after every show, every move Tresen didn't make and every display change, without assuming where AppKit put it | yes (adds an empty virtual display for a few seconds) |
 
 ## Assumed, not observed
 
@@ -35,3 +36,4 @@ The model also contains a few things that haven't been seen on the real menu bar
 - 8: hide with a fixed length and watch whether `«` stays. Both Tresen's log and the Accessibility tree of MenuBarAgent show it. Do this with apps whose names end at different places in front.
 - 9: compare the frame of the second item in the frontmost app's `AXMenuBar` with the width of its name.
 - 13: Tresen's log shows the frame and visibility it saw with every decision.
+- 15: `./build.sh live` adds an empty virtual display and checks where the next notch display appears. Tresen's log says when it put the window back (`notch` category).
